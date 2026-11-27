@@ -96,12 +96,12 @@ main{max-width:var(--max);margin:0 auto;padding:4px 12px 0}
   font-size:16px;font-weight:600;
 }
 .new-thread button:active{opacity:.88}
-.sheet{position:fixed;inset:0;z-index:40;background:rgba(24,23,20,.36);display:none;align-items:flex-end}
+.sheet{position:fixed;inset:0;z-index:40;background:rgba(24,23,20,.36);display:none;align-items:flex-end;padding-bottom:var(--kb,0px)}
 .sheet.open{display:flex}
 .sheet-inner{
   width:100%;max-width:var(--max);margin:0 auto;background:#fff;border-radius:18px 18px 0 0;
   padding:18px 16px calc(16px + env(safe-area-inset-bottom));
-  max-height:92vh;overflow:auto;
+  max-height:calc(var(--vvh,100dvh) - 12px);overflow:auto;overscroll-behavior:contain;
 }
 .sheet-title{font-size:16px;font-weight:700;margin-bottom:12px}
 .parent-quote{
@@ -130,13 +130,23 @@ main{max-width:var(--max);margin:0 auto;padding:4px 12px 0}
   position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;
   border:none;background:rgba(30,29,26,.8);color:#fff;font-size:13px;line-height:20px;padding:0;
 }
-.sheet-actions{display:flex;align-items:center;gap:9px;margin-top:16px}
+.sheet-actions{
+  display:flex;align-items:center;gap:9px;margin-top:16px;
+  position:sticky;bottom:0;z-index:2;background:#fff;
+  padding-top:8px;padding-bottom:calc(2px + env(safe-area-inset-bottom));
+}
 .sheet-actions button{padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:14px}
 .sheet-actions .primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .spacer{flex:1}
 .export-last{font-size:12px;color:var(--muted);margin-bottom:6px}
 .hint{font-size:12px;line-height:1.65;color:var(--muted);margin:6px 0 0}
 .hint code{background:var(--bg);border-radius:4px;padding:1px 4px;font-size:11px}
+.import-block{border-top:1px solid var(--line);margin-top:18px;padding-top:14px}
+.import-title{font-size:14px;font-weight:600;margin-bottom:4px}
+@media (max-height:520px){
+  .sheet textarea{min-height:80px}
+  .sheet-title{margin-bottom:8px}
+}
 .viewer{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center}
 .viewer[hidden]{display:none}
 .viewer img{max-width:100%;max-height:100%;object-fit:contain}

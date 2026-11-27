@@ -170,6 +170,14 @@
   function showWarn(msg) { el.storageWarn.hidden = false; el.storageWarn.textContent = msg; }
   function hideWarn() { el.storageWarn.hidden = true; }
 
+  function syncViewport() {
+    if (!window.visualViewport) return;
+    var vv = window.visualViewport;
+    var kb = Math.max(0, window.innerHeight - vv.height - (vv.offsetTop || 0));
+    document.documentElement.style.setProperty('--kb', kb + 'px');
+    document.documentElement.style.setProperty('--vvh', vv.height + 'px');
+  }
+
   // ---------- photos ----------
   function loadImage(file) {
     return new Promise(function (resolve, reject) {
@@ -422,7 +430,11 @@
     el.sheetTime.value = localInput(editor.exactAt);
     renderComposerPhotos();
     el.sheet.classList.add('open');
-    setTimeout(function () { el.sheetText.focus(); }, 60);
+    setTimeout(function () {
+      el.sheetText.focus();
+      syncViewport();
+    }, 60);
+    setTimeout(syncViewport, 320);
   }
 
   function closeComposer(deleteNew) {
@@ -435,6 +447,7 @@
     }
     editor = null;
     el.sheet.classList.remove('open');
+    setTimeout(syncViewport, 120);
   }
 
   function saveComposer() {
@@ -705,6 +718,132 @@
     }
   }
 
+  // ---------- import old CSV ----------
+  function readFileText(file) {
+    return new Promise(function (resolve, reject) {
+      if (file.text) { file.text().then(resolve, reject); return; }
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(reader.error || new Error('read failed')); };
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+
+  function parseCSVText(text) {
+    text = String(text).replace(/^\uFEFF/, '');
+    var rows = [], row = [], field = '', inQuotes = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (inQuotes) {
+        if (c === '"') {
+          if (text[i + 1] === '"') { field += '"'; i++; }
+          else inQuotes = false;
+        } else {
+          field += c;
+        }
+      } else if (c === '"') {
+        inQuotes = true;
+      } else if (c === ',') {
+        row.push(field); field = '';
+      } else if (c === '\n') {
+        row.push(field); field = '';
+        rows.push(row); row = [];
+      } else if (c !== '\r') {
+        field += c;
+      }
+    }
+    if (field.length || row.length) { row.push(field); rows.push(row); }
+    return rows.filter(function (r) {
+      return r && r.some(function (x) { return String(x).trim() !== ''; });
+    });
+  }
+
+  function parseWhen(value) {
+    var s = String(value || '').trim();
+    if (!s) return null;
+    var d = new Date(s.indexOf(' ') >= 0 ? s.replace(' ', 'T') : s);
+    if (isNaN(d.getTime())) return null;
+    return d.toISOString();
+  }
+
+  function importCSVText(text) {
+    var rows = parseCSVText(text);
+    if (rows.length < 2) throw new Error('文件里没有记录');
+    var header = rows[0].map(function (s) { return String(s).trim(); });
+    function col(name) { return header.indexOf(name); }
+    var dateIdx = col('日期');
+    var timeIdx = col('时间');
+    var textIdx = col('文本');
+    var thingIdx = col('事');
+    var titleIdx = col('事标题');
+    var levelIdx = col('层级');
+    var parentIdx = col('父条目时间');
+    if (dateIdx < 0 || timeIdx < 0 || textIdx < 0) {
+      throw new Error('找不到“日期 / 时间 / 文本”列，可能不是旧版 CSV');
+    }
+
+    var imported = 0, skipped = 0, threadsCreated = 0;
+    for (var r = 1; r < rows.length; r++) {
+      var row = rows[r];
+      var date = String(row[dateIdx] || '').trim();
+      var timeStr = String(row[timeIdx] || '').trim();
+      var text = String(row[textIdx] || '');
+      var at = parseWhen(timeStr);
+      if (!at) { skipped++; continue; }
+      if (!date) date = fmtDate(new Date(at));
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { skipped++; continue; }
+      if (!text.trim()) { skipped++; continue; }
+
+      var label = thingIdx >= 0 ? String(row[thingIdx] || '').trim()
+        : (titleIdx >= 0 ? String(row[titleIdx] || '').trim() : '未命名');
+      if (!label) label = '未命名';
+      var level = levelIdx >= 0 ? String(row[levelIdx] || '').trim() : '条目';
+
+      var day = ensureDay(date);
+      var key = date + '|' + label;
+      var thread = day.threads.filter(function (t) { return t.legacyKey === key; })[0];
+      if (!thread) {
+        var last = day.threads.length ? day.threads[day.threads.length - 1].color : -1;
+        thread = { id: uid(), color: pickColor(day, last), legacyKey: key, entries: [] };
+        day.threads.push(thread);
+        threadsCreated++;
+      }
+
+      if (level.indexOf('补充') >= 0 && parentIdx >= 0) {
+        var parentAt = parseWhen(row[parentIdx]);
+        var parent = parentAt && thread.entries.filter(function (e) { return e.at === parentAt; }).slice(-1)[0];
+        if (parent) {
+          if (!parent.supplements) parent.supplements = [];
+          var dupSup = parent.supplements.some(function (s) { return s.at === at && s.text === text; });
+          if (!dupSup) { parent.supplements.push({ id: uid(), text: text, at: at, photos: [] }); imported++; }
+          else skipped++;
+          continue;
+        }
+      }
+
+      var exists = thread.entries.some(function (e) { return e.at === at && e.text === text; });
+      if (exists) { skipped++; continue; }
+      thread.entries.push({ id: uid(), text: text, at: at, photos: [], supplements: [] });
+      imported++;
+    }
+
+    if (!imported) throw new Error('没有可导入的新记录');
+    saveState();
+    render();
+    return { imported: imported, skipped: skipped, threads: threadsCreated };
+  }
+
+  async function importCSVFile(file) {
+    try {
+      var text = await readFileText(file);
+      var res = importCSVText(text);
+      closeExport();
+      toast('导入 ' + res.imported + ' 条，跳过 ' + res.skipped + ' 条');
+    } catch (e) {
+      toast('导入失败：' + (e && e.message ? e.message : e));
+    }
+  }
+
   // ---------- goal ----------
   function openGoal() {
     el.goalInput.value = state.goal || DEFAULT_GOAL;
@@ -779,6 +918,7 @@
     goalInput: $('goalInput'),
     exportSheet: $('exportSheet'),
     exportLast: $('exportLast'),
+    importInput: $('importInput'),
     viewer: $('viewer'),
     viewerImg: $('viewerImg'),
     installBtn: $('installBtn')
@@ -801,6 +941,10 @@
     $('goalCancel').addEventListener('click', closeGoal);
     $('exportClose').addEventListener('click', closeExport);
     $('exportShare').addEventListener('click', exportZip);
+    el.importInput.addEventListener('change', function () {
+      if (el.importInput.files && el.importInput.files[0]) importCSVFile(el.importInput.files[0]);
+      el.importInput.value = '';
+    });
     $('viewerClose').addEventListener('click', closeViewer);
     el.viewer.addEventListener('click', closeViewer);
 
@@ -825,6 +969,12 @@
     state = await loadState();
     render();
     setupInstall();
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+    }
+    syncViewport();
 
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(function () {});

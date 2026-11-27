@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#2f5d50">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -87,6 +87,15 @@
     <div class="sheet-title">导出</div>
     <div class="export-last" id="exportLast"></div>
     <p class="hint">会打成一个 ZIP：<code>data.csv</code> + <code>images/</code> + 可阅读的 <code>index.html</code>。手机上可以直接分享到微信/QQ；不支持分享时会下载。</p>
+
+    <div class="import-block">
+      <div class="import-title">导入旧 CSV</div>
+      <p class="hint">支持旧版导出（日期 / 事 / 时间 / 文本）。重复的记录会自动跳过。</p>
+      <label class="photo-btn">选择 CSV 文件
+        <input type="file" id="importInput" accept=".csv,text/csv" hidden>
+      </label>
+    </div>
+
     <div class="sheet-actions">
       <button id="exportClose">取消</button>
       <button class="primary" id="exportShare">分享 / 下载 ZIP</button>

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2f5d50">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>NewCure · 起点</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" href="./icon-192.png">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="brandline">
+    <span class="brand">NewCure · 起点</span>
+    <button class="chip" id="installBtn" hidden>安装到桌面</button>
+  </div>
+  <div class="goal-card">
+    <div class="goal-season" id="goalSeason"></div>
+    <div class="goal-text" id="goalText"></div>
+    <div class="goal-actions">
+      <button class="link" id="editGoal">编辑目标</button>
+      <button class="link" id="exportBtn">导出</button>
+    </div>
+  </div>
+</header>
+
+<nav class="daybar">
+  <button class="nav" id="prevDay" aria-label="前一天">‹</button>
+  <div class="label" id="dayLabel"></div>
+  <button class="nav" id="nextDay" aria-label="后一天">›</button>
+  <button class="today" id="todayBtn">今天</button>
+</nav>
+
+<div id="storageWarn" class="warn" hidden></div>
+<main id="stream"></main>
+
+<div class="new-thread"><button id="newThread">+ 新的一件事</button></div>
+
+<!-- 记录/补充 -->
+<div class="sheet" id="sheet">
+  <div class="sheet-inner">
+    <div class="sheet-title" id="sheetTitle">补充一条</div>
+    <div class="parent-quote" id="parentQuote" hidden></div>
+    <textarea id="sheetText" placeholder="写点什么……"></textarea>
+
+    <div class="photo-strip composer-photos" id="composerPhotos"></div>
+
+    <div class="composer-tools">
+      <label class="photo-btn">
+        ＋ 照片
+        <input type="file" id="photoInput" accept="image/*" multiple hidden>
+      </label>
+      <label class="time-label">时间
+        <input type="datetime-local" id="sheetTime">
+      </label>
+    </div>
+
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="sheetCancel">取消</button>
+      <button class="primary" id="sheetSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 编辑阶段目标 -->
+<div class="sheet" id="goalSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title">当前阶段目标</div>
+    <textarea id="goalInput" placeholder="第一行是阶段名，其余是说明"></textarea>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="goalCancel">取消</button>
+      <button class="primary" id="goalSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 导出 -->
+<div class="sheet" id="exportSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title">导出</div>
+    <div class="export-last" id="exportLast"></div>
+    <p class="hint">会打成一个 ZIP：<code>data.csv</code> + <code>images/</code> + 可阅读的 <code>index.html</code>。手机上可以直接分享到微信/QQ；不支持分享时会下载。</p>
+    <div class="sheet-actions">
+      <button id="exportClose">取消</button>
+      <button class="primary" id="exportShare">分享 / 下载 ZIP</button>
+    </div>
+  </div>
+</div>
+
+<!-- 看大图 -->
+<div class="viewer" id="viewer" hidden>
+  <button class="viewer-close" id="viewerClose" aria-label="关闭">×</button>
+  <img id="viewerImg" alt="">
+</div>
+
+<script src="./app.js" defer></script>
+</body>
+</html>

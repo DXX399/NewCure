@@ -1,7 +1,6 @@
 (function () {
   'use strict';
 
-
   var PALETTE = ['#6F8FA3', '#8FA37B', '#C2A878', '#A98BA0', '#B5837E', '#7E8FA6', '#9AA37E', '#C39A8B', '#8C9B9A', '#B0A08A'];
   var DEFAULT_GOAL = '第一季\n先稳住睡眠和烟；学习线只开一条，它是替代行为，不是新任务。';
   var DB_NAME = 'newcure-pwa';
@@ -13,10 +12,13 @@
   var state = null;
   var currentDate = fmtDate(new Date());
   var editor = null;
+  var eventEditor = null;
   var deferredPrompt = null;
   var saveTimer = null;
   var photoCache = new Map();
+  var ui = { open: {}, checkinOpen: true, planSelection: null };
 
+  // ---------- utils ----------
   function $(id) { return document.getElementById(id); }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
   function pad(n) { return String(n).padStart(2, '0'); }
@@ -24,8 +26,8 @@
   function parseDate(s) { var p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); }
   function addDays(s, n) { var d = parseDate(s); d.setDate(d.getDate() + n); return fmtDate(d); }
   function weekLabel(s) { var d = parseDate(s); return (d.getMonth() + 1) + '月' + d.getDate() + '日 周' + '日一二三四五六'[d.getDay()]; }
-  function hhmmss(iso) { var d = new Date(iso); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
-  function fullTime(iso) { var d = new Date(iso); return fmtDate(d) + ' ' + hhmmss(iso); }
+  function hhmm(iso) { var d = new Date(iso); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function fullTime(iso) { var d = new Date(iso); return fmtDate(d) + ' ' + hhmm(iso); }
   function localInput(iso) { var d = new Date(iso); return fmtDate(d) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); }
   function fromInput(v) { var d = new Date(v); if (isNaN(d.getTime())) return new Date().toISOString(); return d.toISOString(); }
   function rgba(hex, a) { var n = parseInt(hex.slice(1), 16); return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'; }
@@ -65,6 +67,101 @@
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  }
+  function isToday(date) { return date === fmtDate(new Date()); }
+  function weekStart(date) {
+    var d = parseDate(date);
+    var day = d.getDay(); // 0 Sun
+    var diff = (day + 6) % 7; // Monday start
+    d.setDate(d.getDate() - diff);
+    return fmtDate(d);
+  }
+  function nowMinutes() { var d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
+  function cutoffMinutes(s) {
+    var p = String(s || '22:10').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  // ---------- default checklist ----------
+  function defaultChecklist() {
+    function counter(id, label) { return { id: id, label: label, type: 'counter' }; }
+    function early(id, label, cutoff) { return { id: id, label: label, type: 'early', cutoff: cutoff || '22:10' }; }
+    return {
+      version: 1,
+      title: '第一季打卡清单',
+      base: [
+        { id: '健康', label: '健康', type: 'base', children: [
+          counter('健康/少久坐', '少久坐'),
+          counter('健康/体态意识', '体态意识'),
+          counter('健康/发现有害想法并制止', '发现有害想法并制止')
+        ] },
+        { id: '精力', label: '精力', type: 'base', children: [
+          early('精力/早睡', '早睡', '22:10'),
+          counter('精力/小憩', '小憩')
+        ] },
+        { id: '身材', label: '身材', type: 'base', children: [
+          counter('身材/胸', '胸'),
+          counter('身材/背', '背'),
+          counter('身材/腿', '腿'),
+          counter('身材/肩', '肩'),
+          counter('身材/腹', '腹')
+        ] }
+      ],
+      crafts: [
+        { id: '专业', label: '专业', type: 'curriculum', priority: 'T1', children: [] },
+        { id: '逻辑', label: '逻辑', type: 'curriculum', priority: 'T2', children: [] },
+        { id: '文言', label: '文言', type: 'curriculum', children: [
+          { id: '文言/古诗词', label: '古诗词', type: 'group', priority: 'T1', children: [] },
+          { id: '文言/古文', label: '古文', type: 'group', priority: 'T3', children: [] }
+        ] },
+        { id: '历史', label: '历史', type: 'curriculum', priority: 'T4', children: [] },
+        { id: '写字', label: '写字', type: 'accumulation', unit: 'day', priority: 'T4' },
+        { id: '英语', label: '英语', type: 'accumulation', unit: 'day', priority: 'T1' },
+        { id: '其他', label: '其他', type: 'record' }
+      ]
+    };
+  }
+
+  // ---------- state ----------
+  function defaultState() {
+    return {
+      version: 3,
+      goal: DEFAULT_GOAL,
+      season: { start: '2026-11-26', end: null },
+      days: {},
+      checklist: defaultChecklist(),
+      checkins: {},
+      progress: {},
+      plan: { weekStart: null, days: {}, overrides: {} },
+      lastExport: null
+    };
+  }
+
+  function normalizeState(s) {
+    if (!s.days) s.days = {};
+    if (!s.goal) s.goal = DEFAULT_GOAL;
+    if (!s.season) {
+      var keys = Object.keys(s.days).sort();
+      s.season = { start: keys[0] || '2026-11-26', end: null };
+    }
+    if (!s.checklist || !s.checklist.base || !s.checklist.crafts) s.checklist = defaultChecklist();
+    if (!s.checkins) s.checkins = {};
+    if (!s.progress) s.progress = {};
+    if (!s.plan) s.plan = { weekStart: null, days: {}, overrides: {} };
+    if (!s.plan.overrides) s.plan.overrides = {};
+    s.version = 3;
+    return s;
+  }
+
+  function emptyCheckin() {
+    return { base: {}, counters: {}, earlySleep: null, accumulated: {}, passedToday: {}, other: [] };
+  }
+  function getCheckin(date) {
+    return state.checkins[date] || emptyCheckin();
+  }
+  function ensureCheckin(date) {
+    if (!state.checkins[date]) state.checkins[date] = emptyCheckin();
+    return state.checkins[date];
   }
 
   // ---------- IndexedDB ----------
@@ -106,47 +203,6 @@
     });
   }
 
-  // ---------- state ----------
-  function defaultState() { return { version: 2, goal: DEFAULT_GOAL, days: {}, lastExport: null }; }
-
-  function normalizeState(s) {
-    if (!s.days) s.days = {};
-    if (!s.goal) s.goal = DEFAULT_GOAL;
-    Object.keys(s.days).forEach(function (date) {
-      var day = s.days[date];
-      if (!day.threads) day.threads = [];
-      day.threads.forEach(function (t) {
-        if (!t.entries) t.entries = [];
-        t.entries.forEach(function (e) {
-          if (!e.photos) e.photos = [];
-          if (!e.supplements) e.supplements = [];
-          e.supplements.forEach(function (sup) { if (!sup.photos) sup.photos = []; });
-        });
-      });
-    });
-    return s;
-  }
-
-  function demoState() {
-    var d = fmtDate(new Date());
-    function at(h, m, s) { return new Date(d + 'T' + pad(h) + ':' + pad(m) + ':' + pad(s || 0)).toISOString(); }
-    var days = {};
-    days[d] = { date: d, threads: [
-      { id: 't1', color: 0, entries: [
-        { id: 'e1', text: '吃早餐。', at: at(8, 15, 3), photos: [], supplements: [
-          { id: 's1', text: '吃完顺路买了瓶水。', at: at(8, 40, 12), photos: [] }
-        ] },
-        { id: 'e2', text: '看DBSCAN，烦，想抽。', at: at(9, 20, 0), photos: [], supplements: [] },
-        { id: 'e3', text: '起来走了几分钟，没抽。', at: at(9, 50, 0), photos: [], supplements: [] }
-      ] },
-      { id: 't2', color: 1, entries: [
-        { id: 'e4', text: '午饭。', at: at(12, 10, 0), photos: [], supplements: [] },
-        { id: 'e5', text: '吃完回来，想抽一根。', at: at(12, 40, 0), photos: [], supplements: [] }
-      ] }
-    ] };
-    return { version: 2, goal: DEFAULT_GOAL, days: days, lastExport: null };
-  }
-
   async function loadState() {
     if (DEMO) return normalizeState(demoState());
     try {
@@ -155,7 +211,6 @@
     } catch (e) { console.warn('load state failed', e); }
     return normalizeState(defaultState());
   }
-
   function saveState() {
     if (DEMO || !db) return;
     clearTimeout(saveTimer);
@@ -166,7 +221,6 @@
       });
     }, 150);
   }
-
   function showWarn(msg) { el.storageWarn.hidden = false; el.storageWarn.textContent = msg; }
   function hideWarn() { el.storageWarn.hidden = true; }
 
@@ -178,7 +232,7 @@
     document.documentElement.style.setProperty('--vvh', vv.height + 'px');
   }
 
-  // ---------- photos ----------
+  // ---------- photos (main log, unchanged) ----------
   function loadImage(file) {
     return new Promise(function (resolve, reject) {
       var url = URL.createObjectURL(file);
@@ -188,7 +242,6 @@
       img.src = url;
     });
   }
-
   async function compressImage(file) {
     var src;
     try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
@@ -208,7 +261,6 @@
     if (!blob) throw new Error('compress failed');
     return blob;
   }
-
   async function photoURL(id) {
     if (!id) return '';
     if (photoCache.has(id)) return photoCache.get(id);
@@ -221,7 +273,6 @@
       return url;
     } catch (e) { return ''; }
   }
-
   function photoStrip(ids) {
     var wrap = document.createElement('div');
     wrap.className = 'photo-strip';
@@ -239,7 +290,6 @@
     });
     return wrap;
   }
-
   async function addPhotoFiles(files) {
     if (!editor) return;
     if (!db) { toast('照片存储不可用，先只记文字吧'); return; }
@@ -260,7 +310,6 @@
     }
     renderComposerPhotos();
   }
-
   function renderComposerPhotos() {
     el.composerPhotos.innerHTML = '';
     if (!editor) return;
@@ -284,7 +333,6 @@
       });
     });
   }
-
   function removeComposerPhoto(id) {
     if (!editor) return;
     editor.photos = editor.photos.filter(function (x) { return x !== id; });
@@ -296,7 +344,6 @@
     if (url) { URL.revokeObjectURL(url); photoCache.delete(id); }
     renderComposerPhotos();
   }
-
   function openViewer(url) {
     el.viewerImg.src = url;
     el.viewer.hidden = false;
@@ -306,13 +353,644 @@
     el.viewerImg.src = '';
   }
 
-  // ---------- render ----------
+  // ---------- checklist helpers ----------
+  function leavesOf(node) {
+    if (!node) return [];
+    if (node.type === 'leaf') return [node];
+    var out = [];
+    (node.children || []).forEach(function (c) { out = out.concat(leavesOf(c)); });
+    return out;
+  }
+  function progressOf(node, date) {
+    var leaves = leavesOf(node);
+    if (!leaves.length) return { passed: 0, total: 0, pct: 0 };
+    var passed = leaves.filter(function (l) {
+      var p = state.progress[l.id];
+      return p && p <= date;
+    }).length;
+    return { passed: passed, total: leaves.length, pct: Math.round(passed / leaves.length * 100) };
+  }
+  function anyPassedOn(node, date) {
+    return leavesOf(node).some(function (l) { return state.progress[l.id] === date; });
+  }
+  function accumDays(id, date) {
+    var n = 0;
+    Object.keys(state.checkins).forEach(function (d) {
+      if (d > date) return;
+      var ci = state.checkins[d];
+      if (ci && ci.accumulated && ci.accumulated[id]) n++;
+    });
+    return n;
+  }
+  function otherEntries(date) {
+    var out = [];
+    Object.keys(state.checkins).forEach(function (d) {
+      if (d > date) return;
+      var ci = state.checkins[d];
+      (ci.other || []).forEach(function (e) {
+        out.push({ id: e.id, at: e.at, text: e.text, date: fmtDate(new Date(e.at)) });
+      });
+    });
+    out.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
+    return out;
+  }
+  function otherToday(date) {
+    return otherEntries(date).some(function (e) { return e.date === date; });
+  }
+  function touchedCount(date) {
+    var ci = getCheckin(date);
+    var n = 0;
+    state.checklist.base.forEach(function (g) { if (ci.base[g.id]) n++; });
+    state.checklist.crafts.forEach(function (c) {
+      if (c.type === 'curriculum') {
+        if (anyPassedOn(c, date)) n++;
+      } else if (c.type === 'accumulation') {
+        if (ci.accumulated && ci.accumulated[c.id]) n++;
+      } else if (c.type === 'record') {
+        if (otherToday(date)) n++;
+      }
+    });
+    return n;
+  }
+  function totalCategories() {
+    return state.checklist.base.length + state.checklist.crafts.length;
+  }
+
+  // ---------- plan ----------
+  var PRIORITY_BY_LABEL = { '专业': 'T1', '英语': 'T1', '古诗词': 'T1', '逻辑': 'T2', '古文': 'T3', '历史': 'T4', '写字': 'T4' };
+  var PRIORITY_ORDER = { 'T1': 1, 'T2': 2, 'T3': 3, 'T4': 4, 'T5': 5 };
+  function planUnits() {
+    var units = [];
+    state.checklist.crafts.forEach(function (c) {
+      if (c.type === 'record') return;
+      if (c.type === 'curriculum') {
+        var kids = (c.children || []).filter(function (x) { return x.type === 'group' && x.priority; });
+        if (kids.length) {
+          kids.forEach(function (k) {
+            units.push({ id: k.id, label: k.label, priority: k.priority || PRIORITY_BY_LABEL[k.label] });
+          });
+          return;
+        }
+      }
+      var p = c.priority || PRIORITY_BY_LABEL[c.label];
+      if (p) units.push({ id: c.id, label: c.label, priority: p });
+    });
+    return units;
+  }
+  function seeded(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return function () {
+      h += 0x6D2B79F5;
+      var t = h;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function generatePlan(ws) {
+    var units = planUnits();
+    var days = {};
+    if (!units.length) {
+      state.plan = { weekStart: ws, days: {}, overrides: state.plan.overrides || {} };
+      return;
+    }
+    var targets = { '专业': 5, '英语': 4, '古诗词': 3, '逻辑': 3, '古文': 2, '历史': 2, '写字': 2 };
+    var slots = [];
+    units.forEach(function (u) {
+      var n = targets[u.label];
+      if (!n) n = 1;
+      for (var i = 0; i < n; i++) slots.push(u);
+    });
+    while (slots.length < 21) slots.push(units[slots.length % units.length]);
+    while (slots.length > 21) slots.pop();
+    var rnd = seeded(ws);
+    for (var i = slots.length - 1; i > 0; i--) {
+      var j = Math.floor(rnd() * (i + 1));
+      var tmp = slots[i]; slots[i] = slots[j]; slots[j] = tmp;
+    }
+    var days = {};
+    for (var d0 = 0; d0 < 7; d0++) days[addDays(ws, d0)] = [];
+    for (var round = 0; round < 3; round++) {
+      for (var d = 0; d < 7; d++) {
+        var dateKey = addDays(ws, d);
+        var day = days[dateKey];
+        var pick = -1;
+        for (var s = 0; s < slots.length; s++) {
+          if (!day.some(function (x) { return x.label === slots[s].label; })) { pick = s; break; }
+        }
+        if (pick === -1 && slots.length) pick = 0;
+        if (pick >= 0) day.push(slots.splice(pick, 1)[0]);
+      }
+    }
+    var outDays = {};
+    Object.keys(days).forEach(function (k) {
+      outDays[k] = days[k].map(function (x) { return x.id; });
+    });
+    state.plan = { weekStart: ws, days: outDays, overrides: state.plan.overrides || {} };
+  }
+  function ensurePlan(date) {
+    var ws = weekStart(date);
+    if (!state.plan || state.plan.weekStart !== ws || !state.plan.days || !Object.keys(state.plan.days).length) {
+      generatePlan(ws);
+    }
+  }
+  function todayUnits(date) {
+    ensurePlan(date);
+    var ids = (state.plan.overrides && state.plan.overrides[date]) || state.plan.days[date] || [];
+    var all = planUnits();
+    return ids.map(function (id) {
+      return all.filter(function (u) { return u.id === id; })[0];
+    }).filter(Boolean);
+  }
+
+  // ---------- season ----------
+  function renderSeasonRange() {
+    var s = state.season || {};
+    var start = s.start || '2026-11-26';
+    var end = s.end ? s.end : '';
+    el.seasonRange.textContent = start + '----' + end;
+  }
+
+  // ---------- startup ----------
+  function renderStartup() {
+    el.adjustPlan.disabled = !isToday(currentDate);
+    el.startupBase.innerHTML = '';
+    var tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = '底座';
+    el.startupBase.appendChild(tag);
+    state.checklist.base.forEach(function (g, i) {
+      if (i) { var sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '·'; el.startupBase.appendChild(sep); }
+      var s = document.createElement('span'); s.textContent = g.label; el.startupBase.appendChild(s);
+    });
+
+    el.startupCraft.innerHTML = '';
+    var tag2 = document.createElement('span'); tag2.className = 'tag'; tag2.textContent = '手艺';
+    el.startupCraft.appendChild(tag2);
+    var units = todayUnits(currentDate);
+    if (!units.length) {
+      var none = document.createElement('span'); none.textContent = '未安排'; el.startupCraft.appendChild(none);
+    } else {
+      units.forEach(function (u, i) {
+        if (i) { var sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '·'; el.startupCraft.appendChild(sep); }
+        var s = document.createElement('span'); s.className = 'unit'; s.textContent = u.label; el.startupCraft.appendChild(s);
+      });
+    }
+  }
+
+  // ---------- checkin render ----------
+  function ckRow(className) {
+    var row = document.createElement('div');
+    row.className = className || 'ck-row';
+    return row;
+  }
+  function ckBox(done, interactive, onClick) {
+    var b = document.createElement(interactive ? 'button' : 'span');
+    b.className = 'ck-box';
+    if (interactive) b.type = 'button';
+    b.textContent = done ? '✓' : '';
+    if (onClick) {
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        onClick();
+      });
+    }
+    return b;
+  }
+  function ckLabel(text) {
+    var s = document.createElement('span');
+    s.className = 'ck-label';
+    s.textContent = text;
+    return s;
+  }
+  function ckText(cls, text) {
+    var s = document.createElement('span');
+    s.className = cls;
+    s.textContent = text;
+    return s;
+  }
+  function ckChev(open) {
+    var s = document.createElement('span');
+    s.className = 'ck-chev';
+    s.textContent = open ? '▾' : '›';
+    return s;
+  }
+  function toggleOpen(id) {
+    ui.open[id] = !ui.open[id];
+    renderCheckin();
+  }
+
+  function renderCheckin() {
+    var editable = isToday(currentDate);
+    var date = currentDate;
+    var ci = getCheckin(date);
+    el.checkinCount.textContent = touchedCount(date) + ' / ' + totalCategories();
+    el.pastNote.hidden = editable;
+    el.checkinToggle.textContent = ui.checkinOpen ? '收起 ▴' : '展开 ▾';
+    el.checkinBody.style.display = ui.checkinOpen ? '' : 'none';
+    if (!ui.checkinOpen) return;
+
+    el.checkinBody.innerHTML = '';
+
+    state.checklist.base.forEach(function (g) {
+      el.checkinBody.appendChild(renderBaseGroup(g, ci, editable, date));
+    });
+    state.checklist.crafts.forEach(function (c) {
+      if (c.type === 'curriculum') el.checkinBody.appendChild(renderCurriculum(c, ci, editable, date));
+      else if (c.type === 'accumulation') el.checkinBody.appendChild(renderAccumulation(c, ci, editable, date));
+      else if (c.type === 'record') el.checkinBody.appendChild(renderOther(ci, editable, date));
+    });
+
+    var hint = document.createElement('div');
+    hint.className = 'ck-hint';
+    hint.textContent = '底座计数只看今天；导出会汇总所有天。知识点学过一次就变浅锁定；其他只累计条数，今天记的在上、以前的浅色。';
+    el.checkinBody.appendChild(hint);
+  }
+
+  function renderBaseGroup(g, ci, editable, date) {
+    var open = !!ui.open[g.id];
+    var row = ckRow('ck-row' + (open ? ' is-open' : ''));
+    var done = !!ci.base[g.id];
+    if (done) row.classList.add('is-done');
+    row.appendChild(ckBox(done, editable, function () {
+      if (!editable) return;
+      var c = ensureCheckin(date);
+      c.base[g.id] = !c.base[g.id];
+      saveState(); renderCheckin();
+    }));
+    row.appendChild(ckLabel(g.label));
+    row.appendChild(ckChev(open));
+    row.addEventListener('click', function () { toggleOpen(g.id); });
+    var wrap = document.createElement('div');
+    wrap.appendChild(row);
+    if (open) {
+      var detail = document.createElement('div');
+      detail.className = 'ck-detail';
+      (g.children || []).forEach(function (child) {
+        if (child.type === 'early') detail.appendChild(renderEarly(child, ci, editable, date));
+        else detail.appendChild(renderCounter(g, child, ci, editable, date));
+      });
+      wrap.appendChild(detail);
+    }
+    return wrap;
+  }
+
+  function renderCounter(parent, child, ci, editable, date) {
+    var events = (ci.counters[child.id] || []).slice().sort(byAt);
+    var box = document.createElement('div');
+    box.className = 'ck-counter';
+    var head = document.createElement('div');
+    head.className = 'ck-counter-head';
+    var name = document.createElement('span'); name.className = 'ck-counter-name'; name.textContent = child.label;
+    var count = document.createElement('span'); count.className = 'ck-counter-count'; count.textContent = '今日 ' + events.length + ' 次';
+    head.appendChild(name); head.appendChild(count);
+    if (editable) {
+      var plus = document.createElement('button');
+      plus.className = 'ck-plus';
+      plus.type = 'button';
+      plus.textContent = '+';
+      plus.addEventListener('click', function () { openEventComposer('counter', child.id, child.label + ' +1'); });
+      head.appendChild(plus);
+    }
+    box.appendChild(head);
+    if (events.length) {
+      var list = document.createElement('div');
+      list.className = 'ck-events';
+      events.forEach(function (e) {
+        var row = document.createElement('div');
+        row.className = 'ck-event';
+        row.appendChild(ckText('ck-event-time', hhmm(e.at)));
+        row.appendChild(ckText('ck-event-text', e.text || ''));
+        if (editable) {
+          var del = document.createElement('button');
+          del.className = 'ck-event-del';
+          del.type = 'button';
+          del.textContent = '×';
+          del.addEventListener('click', function () { deleteEvent('counter', child.id, e.id); });
+          row.appendChild(del);
+        }
+        list.appendChild(row);
+      });
+      box.appendChild(list);
+    }
+    return box;
+  }
+
+  function renderEarly(child, ci, editable, date) {
+    var checked = !!ci.earlySleep;
+    var cutoff = child.cutoff || '22:10';
+    var allowed = editable && !checked && nowMinutes() <= cutoffMinutes(cutoff);
+    var row = document.createElement('div');
+    row.className = 'ck-early' + (checked ? ' is-done' : '');
+    function toggle() {
+      if (!allowed) return;
+      var c = ensureCheckin(date);
+      c.earlySleep = { at: new Date().toISOString() };
+      saveState(); renderCheckin();
+    }
+    row.appendChild(ckBox(checked, allowed, toggle));
+    row.appendChild(ckText('ck-early-name', child.label));
+    if (checked) row.appendChild(ckText('ck-early-when', hhmm(ci.earlySleep.at)));
+    var gate;
+    if (checked) gate = '已锁定';
+    else if (!editable) gate = '未勾';
+    else if (nowMinutes() <= cutoffMinutes(cutoff)) gate = cutoff + ' 前可勾';
+    else gate = '已过 ' + cutoff;
+    row.appendChild(ckText('ck-early-gate', gate));
+    if (allowed) row.addEventListener('click', toggle);
+    return row;
+  }
+
+  function renderCurriculum(c, ci, editable, date) {
+    var open = !!ui.open[c.id];
+    var pr = progressOf(c, date);
+    var done = anyPassedOn(c, date);
+    var row = ckRow('ck-row' + (open ? ' is-open' : '') + (done ? ' is-done' : ''));
+    row.appendChild(ckBox(done, false, null));
+    row.appendChild(ckLabel(c.label));
+    row.appendChild(ckText('ck-pct', pr.total ? (pr.pct + '%') : '0%'));
+    row.appendChild(ckChev(open));
+    row.addEventListener('click', function () { toggleOpen(c.id); });
+    var wrap = document.createElement('div');
+    wrap.appendChild(row);
+    if (open) {
+      var detail = document.createElement('div');
+      detail.className = 'ck-detail';
+      if (!pr.total) {
+        var empty = document.createElement('div');
+        empty.className = 'ck-empty';
+        empty.textContent = '还没有导入具体知识点。点上面的“导入清单”加进来。';
+        detail.appendChild(empty);
+      } else {
+        renderCurriculumNode(c, detail, editable, date);
+      }
+      wrap.appendChild(detail);
+    }
+    return wrap;
+  }
+
+  function renderCurriculumNode(node, parent, editable, date) {
+    var children = node.children || [];
+    var groups = children.filter(function (x) { return x.type === 'group'; });
+    var leaves = children.filter(function (x) { return x.type === 'leaf'; });
+    if (leaves.length) {
+      var list = document.createElement('div');
+      list.className = 'ck-leaves';
+      leaves.forEach(function (leaf) { list.appendChild(renderLeaf(leaf, editable, date)); });
+      parent.appendChild(list);
+      if (leaves.length > 4) {
+        parent.appendChild(ckText('ck-scroll-hint', '上下滑动 · 一屏约 4 个'));
+      }
+    }
+    groups.forEach(function (g) {
+      var pr = progressOf(g, date);
+      var open = !!ui.open[g.id];
+      var sub = document.createElement('div');
+      sub.className = 'ck-sub';
+      var head = document.createElement('div');
+      head.className = 'ck-sub-head';
+      head.appendChild(ckLabel(g.label));
+      head.appendChild(ckText('ck-sub-pct', pr.total ? (pr.passed + ' / ' + pr.total + ' · ' + pr.pct + '%') : '0 / 0 · 0%'));
+      head.appendChild(ckChev(open));
+      head.addEventListener('click', function () { toggleOpen(g.id); });
+      sub.appendChild(head);
+      if (open) {
+        renderCurriculumNode(g, sub, editable, date);
+      }
+      parent.appendChild(sub);
+    });
+  }
+
+  function renderLeaf(leaf, editable, date) {
+    var pdate = state.progress[leaf.id];
+    var passed = pdate && pdate <= date;
+    var today = pdate === date;
+    var row = document.createElement('div');
+    row.className = 'ck-leaf' + (today ? ' is-today' : (passed ? ' is-passed' : ''));
+    var canToggle = editable && (!passed || today);
+    function toggle() {
+      if (!editable) return;
+      if (passed && !today) return;
+      var ci = ensureCheckin(date);
+      if (today) {
+        if (state.progress[leaf.id] === date) delete state.progress[leaf.id];
+        if (ci.passedToday) delete ci.passedToday[leaf.id];
+      } else {
+        state.progress[leaf.id] = date;
+        if (!ci.passedToday) ci.passedToday = {};
+        ci.passedToday[leaf.id] = true;
+      }
+      saveState(); renderCheckin();
+    }
+    row.appendChild(ckBox(!!passed, canToggle, toggle));
+    row.appendChild(ckText('ck-leaf-name', leaf.label));
+    if (today) {
+      row.appendChild(ckText('ck-leaf-today', '今日'));
+    } else if (passed) {
+      row.appendChild(ckText('ck-leaf-when', pdate));
+    }
+    if (canToggle) row.addEventListener('click', toggle);
+    return row;
+  }
+
+  function renderAccumulation(c, ci, editable, date) {
+    var done = !!ci.accumulated[c.id];
+    var n = accumDays(c.id, date);
+    var row = ckRow('ck-row' + (done ? ' is-done' : ''));
+    function toggle() {
+      if (!editable) return;
+      var cc = ensureCheckin(date);
+      cc.accumulated[c.id] = !cc.accumulated[c.id];
+      saveState(); renderCheckin();
+    }
+    row.appendChild(ckBox(done, editable, toggle));
+    row.appendChild(ckLabel(c.label));
+    row.appendChild(ckText('ck-pct', '累计 ' + n + ' 天'));
+    if (editable) row.addEventListener('click', toggle);
+    return row;
+  }
+
+  function renderOther(ci, editable, date) {
+    var open = !!ui.open['其他'];
+    var entries = otherEntries(date);
+    var todayCount = entries.filter(function (e) { return e.date === date; }).length;
+    var row = ckRow('ck-other-row' + (open ? ' is-open' : ''));
+    row.appendChild(ckText('ck-other-dot', ''));
+    row.appendChild(ckLabel('其他'));
+    row.appendChild(ckText('ck-other-count', '累计 ' + entries.length + ' 条'));
+    if (todayCount) row.appendChild(ckText('ck-todaytag', '今日'));
+    row.appendChild(ckChev(open));
+    row.addEventListener('click', function () { toggleOpen('其他'); });
+    var wrap = document.createElement('div');
+    wrap.appendChild(row);
+    if (open) {
+      var list = document.createElement('div');
+      list.className = 'ck-other-list';
+      if (!entries.length) {
+        list.appendChild(ckText('ck-other-empty', '还没有记录。'));
+      }
+      entries.forEach(function (e) {
+        var isTodayEntry = e.date === date;
+        var er = document.createElement('div');
+        er.className = 'ck-other-entry' + (isTodayEntry ? '' : ' is-past');
+        er.appendChild(ckText('ck-other-time', isTodayEntry ? hhmm(e.at) : fullTime(e.at)));
+        er.appendChild(ckText('ck-other-text', e.text || ''));
+        if (editable && isTodayEntry) {
+          var del = document.createElement('button');
+          del.className = 'ck-event-del';
+          del.type = 'button';
+          del.textContent = '×';
+          del.addEventListener('click', function () { deleteEvent('other', '其他', e.id); });
+          er.appendChild(del);
+        }
+        list.appendChild(er);
+      });
+      if (editable) {
+        var add = document.createElement('button');
+        add.className = 'ck-other-add';
+        add.type = 'button';
+        add.textContent = '+ 记一条';
+        add.addEventListener('click', function () { openEventComposer('other', '其他', '其他 +1'); });
+        list.appendChild(add);
+      }
+      wrap.appendChild(list);
+    }
+    return wrap;
+  }
+
+  // ---------- event composer ----------
+  function openEventComposer(kind, itemId, title) {
+    if (!isToday(currentDate)) return;
+    eventEditor = { kind: kind, itemId: itemId, exactAt: new Date().toISOString() };
+    el.eventTitle.textContent = title;
+    el.eventText.value = '';
+    el.eventTime.value = localInput(eventEditor.exactAt);
+    el.eventSheet.classList.add('open');
+    setTimeout(function () { el.eventText.focus(); syncViewport(); }, 60);
+    setTimeout(syncViewport, 320);
+  }
+  function closeEventComposer() {
+    eventEditor = null;
+    el.eventSheet.classList.remove('open');
+    setTimeout(syncViewport, 120);
+  }
+  function saveEvent() {
+    if (!eventEditor) return;
+    if (!isToday(currentDate)) return;
+    var text = el.eventText.value.trim();
+    if (eventEditor.kind === 'other' && !text) { el.eventText.focus(); return; }
+    var raw = el.eventTime.value;
+    var at = (eventEditor.exactAt && raw === localInput(eventEditor.exactAt))
+      ? eventEditor.exactAt
+      : fromInput(raw || localInput(new Date().toISOString()));
+    var ci = ensureCheckin(currentDate);
+    if (eventEditor.kind === 'counter') {
+      if (!ci.counters[eventEditor.itemId]) ci.counters[eventEditor.itemId] = [];
+      ci.counters[eventEditor.itemId].push({ id: uid(), at: at, text: text });
+    } else {
+      if (!ci.other) ci.other = [];
+      ci.other.push({ id: uid(), at: at, text: text });
+    }
+    saveState();
+    closeEventComposer();
+    renderCheckin();
+  }
+  function deleteEvent(kind, itemId, eventId) {
+    if (!isToday(currentDate)) return;
+    var ci = ensureCheckin(currentDate);
+    if (kind === 'counter') {
+      ci.counters[itemId] = (ci.counters[itemId] || []).filter(function (e) { return e.id !== eventId; });
+    } else {
+      ci.other = (ci.other || []).filter(function (e) { return e.id !== eventId; });
+    }
+    saveState();
+    renderCheckin();
+  }
+
+  // ---------- plan adjust ----------
+  function openPlanSheet() {
+    if (!isToday(currentDate)) return;
+    ensurePlan(currentDate);
+    var units = planUnits();
+    var selected = todayUnits(currentDate).map(function (u) { return u.id; });
+    ui.planSelection = new Set(selected);
+    el.planOptions.innerHTML = '';
+    units.forEach(function (u) {
+      var label = document.createElement('label');
+      label.className = 'plan-option';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = u.id;
+      cb.checked = ui.planSelection.has(u.id);
+      cb.addEventListener('change', function () {
+        if (cb.checked) {
+          if (ui.planSelection.size >= 3) { cb.checked = false; return; }
+          ui.planSelection.add(u.id);
+        } else {
+          ui.planSelection.delete(u.id);
+        }
+      });
+      label.appendChild(cb);
+      var span = document.createElement('span');
+      span.textContent = u.label;
+      label.appendChild(span);
+      var pri = document.createElement('span');
+      pri.className = 'pri';
+      pri.textContent = u.priority || '';
+      label.appendChild(pri);
+      el.planOptions.appendChild(label);
+    });
+    el.planSheet.classList.add('open');
+  }
+  function closePlanSheet() {
+    el.planSheet.classList.remove('open');
+    ui.planSelection = null;
+  }
+  function savePlan() {
+    if (!isToday(currentDate)) return;
+    if (!ui.planSelection || ui.planSelection.size !== 3) {
+      toast('请选满 3 个');
+      return;
+    }
+    state.plan.overrides[currentDate] = Array.from(ui.planSelection);
+    saveState();
+    closePlanSheet();
+    renderStartup();
+    renderCheckin();
+  }
+
+  // ---------- goal ----------
+  function openGoal() {
+    el.goalInput.value = state.goal || DEFAULT_GOAL;
+    el.goalStart.value = (state.season && state.season.start) || '2026-11-26';
+    el.goalEnd.value = (state.season && state.season.end) || '';
+    el.goalSheet.classList.add('open');
+    setTimeout(function () { el.goalInput.focus(); }, 60);
+  }
+  function closeGoal() { el.goalSheet.classList.remove('open'); }
+  function saveGoal() {
+    var v = el.goalInput.value.trim();
+    state.goal = v || DEFAULT_GOAL;
+    if (!state.season) state.season = { start: '2026-11-26', end: null };
+    state.season.start = el.goalStart.value || state.season.start || '2026-11-26';
+    state.season.end = el.goalEnd.value || null;
+    saveState();
+    closeGoal();
+    render();
+  }
+
+  // ---------- main log render ----------
   function render() {
     var lines = String(state.goal || '').split('\n');
     el.goalSeason.textContent = lines[0] || '当前阶段';
     el.goalText.textContent = lines.slice(1).join('\n');
     el.dayLabel.textContent = weekLabel(currentDate);
+    renderSeasonRange();
+    renderStartup();
+    renderCheckin();
+    renderMainStream();
+  }
 
+  function renderMainStream() {
     var day = state.days[currentDate];
     el.stream.innerHTML = '';
     if (!day || !day.threads.length) {
@@ -324,7 +1002,6 @@
       el.stream.appendChild(empty);
       return;
     }
-
     threadsSorted(day).forEach(function (t) {
       var c = PALETTE[t.color] || PALETTE[0];
       var card = document.createElement('section');
@@ -332,15 +1009,12 @@
       card.style.setProperty('--c', c);
       card.style.setProperty('--cA', rgba(c, 0.05));
       card.style.setProperty('--cB', rgba(c, 0.18));
-      card.style.setProperty('--cS', rgba(c, 0.09));
-
       entriesSorted(t).forEach(function (e, i) {
         card.appendChild(renderEntry(t, e, i));
-        (e.supplements || []).slice().sort(byAt).forEach(function (s, si) {
-          card.appendChild(renderSupplement(t, s, si));
+        (e.supplements || []).slice().sort(byAt).forEach(function (s) {
+          card.appendChild(renderSupplement(t, s));
         });
       });
-
       var add = document.createElement('button');
       add.className = 'add';
       add.textContent = '+ 继续记';
@@ -358,7 +1032,7 @@
     var text = document.createElement('div'); text.className = 'text'; text.textContent = e.text || '';
     var photos = photoStrip(e.photos || []);
     var meta = document.createElement('div'); meta.className = 'meta';
-    var time = document.createElement('span'); time.textContent = hhmmss(e.at);
+    var time = document.createElement('span'); time.textContent = fullTime(e.at);
     var sup = document.createElement('button');
     sup.className = 'supp-btn';
     sup.type = 'button';
@@ -373,19 +1047,16 @@
     row.appendChild(body);
     return row;
   }
-
-  function renderSupplement(t, s, si) {
+  function renderSupplement(t, s) {
     var row = document.createElement('div');
     row.className = 'supplement';
-    var c = PALETTE[t.color] || PALETTE[0];
-    row.style.setProperty('--c', c);
-    row.style.setProperty('--cS', rgba(c, (si || 0) % 2 ? 0.14 : 0.07));
+    row.style.setProperty('--c', PALETTE[t.color] || PALETTE[0]);
     var dot = document.createElement('span'); dot.className = 'dot';
     var body = document.createElement('div'); body.className = 'body';
     var text = document.createElement('div'); text.className = 'text'; text.textContent = s.text || '';
     var photos = photoStrip(s.photos || []);
     var meta = document.createElement('div'); meta.className = 'meta';
-    var time = document.createElement('span'); time.textContent = hhmmss(s.at);
+    var time = document.createElement('span'); time.textContent = fullTime(s.at);
     meta.appendChild(time);
     body.appendChild(text);
     body.appendChild(photos);
@@ -395,11 +1066,12 @@
     return row;
   }
 
-  // ---------- composer ----------
+  // ---------- main composer ----------
   function openComposer(mode, opts) {
     opts = opts || {};
     var now = new Date();
-    var base = currentDate + 'T' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+    var baseDate = mode === 'addSupplement' ? fmtDate(now) : currentDate;
+    var base = baseDate + 'T' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
     editor = {
       mode: mode,
       threadId: opts.threadId || null,
@@ -408,7 +1080,6 @@
       photos: [],
       newPhotoIds: []
     };
-
     var title = '补充一条';
     var parentText = '';
     if (mode === 'newThread') title = '新的一件事';
@@ -422,7 +1093,6 @@
       parentText = String(e.text || '').replace(/\s+/g, ' ').trim();
       if (parentText.length > 60) parentText = parentText.slice(0, 60) + '…';
     }
-
     el.sheetTitle.textContent = title;
     el.parentQuote.hidden = !parentText;
     el.parentQuote.textContent = parentText;
@@ -430,13 +1100,9 @@
     el.sheetTime.value = localInput(editor.exactAt);
     renderComposerPhotos();
     el.sheet.classList.add('open');
-    setTimeout(function () {
-      el.sheetText.focus();
-      syncViewport();
-    }, 60);
+    setTimeout(function () { el.sheetText.focus(); syncViewport(); }, 60);
     setTimeout(syncViewport, 320);
   }
-
   function closeComposer(deleteNew) {
     if (editor && deleteNew && editor.newPhotoIds.length) {
       editor.newPhotoIds.forEach(function (id) {
@@ -449,7 +1115,6 @@
     el.sheet.classList.remove('open');
     setTimeout(syncViewport, 120);
   }
-
   function saveComposer() {
     if (!editor) return;
     var text = el.sheetText.value.trim();
@@ -459,7 +1124,6 @@
       ? editor.exactAt
       : fromInput(raw || localInput(new Date().toISOString()));
     var day = ensureDay(currentDate);
-
     if (editor.mode === 'newThread') {
       var last = day.threads.length ? day.threads[day.threads.length - 1].color : -1;
       day.threads.push({
@@ -479,25 +1143,278 @@
       if (!e.supplements) e.supplements = [];
       e.supplements.push({ id: uid(), text: text, at: at, photos: editor.photos.slice() });
     }
-
     closeComposer(false);
     saveState();
-    render();
+    renderMainStream();
+  }
+
+  // ---------- checklist markdown ----------
+  function extractTags(line) {
+    var tags = [];
+    var label = String(line).replace(/\[([^\]]+)\]/g, function (m, t) {
+      tags.push(String(t).trim());
+      return '';
+    }).trim();
+    return { label: label, tags: tags };
+  }
+  function priorityFromTags(tags) {
+    for (var i = 0; i < tags.length; i++) {
+      if (/^T[1-5]$/.test(tags[i])) return tags[i];
+      if (tags[i] === '不排') return null;
+    }
+    return undefined;
+  }
+  function parseChecklistMarkdown(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    var out = { version: 1, title: '打卡清单', base: [], crafts: [] };
+    var section = null, top = null, sub = null;
+    lines.forEach(function (raw) {
+      var line = raw.trim();
+      if (!line) return;
+      if (/^#\s+/.test(line)) { out.title = line.replace(/^#\s+/, '').trim(); return; }
+      if (/^##\s+/.test(line)) {
+        var t = line.replace(/^##\s+/, '').trim();
+        section = t.indexOf('底座') >= 0 ? 'base' : (t.indexOf('手艺') >= 0 ? 'craft' : null);
+        top = null; sub = null;
+        return;
+      }
+      if (/^###\s+/.test(line)) {
+        var h3 = extractTags(line.replace(/^###\s+/, ''));
+        if (!section) return;
+        if (section === 'base') {
+          top = { id: h3.label, label: h3.label, type: 'base', children: [] };
+          out.base.push(top);
+          sub = null;
+        } else {
+          var type = 'curriculum';
+          if (h3.tags.indexOf('累计天') >= 0 || h3.tags.indexOf('累计') >= 0) type = 'accumulation';
+          else if (h3.tags.indexOf('记录') >= 0) type = 'record';
+          else if (h3.tags.indexOf('知识点') >= 0) type = 'curriculum';
+          else if (h3.label === '写字' || h3.label === '英语') type = 'accumulation';
+          else if (h3.label === '其他') type = 'record';
+          top = {
+            id: h3.label, label: h3.label, type: type,
+            priority: priorityFromTags(h3.tags),
+            unit: type === 'accumulation' ? 'day' : undefined,
+            children: []
+          };
+          if (type === 'record') top.priority = null;
+          out.crafts.push(top);
+          sub = null;
+        }
+        return;
+      }
+      if (/^####\s+/.test(line)) {
+        if (section !== 'craft' || !top) return;
+        var h4 = extractTags(line.replace(/^####\s+/, ''));
+        sub = {
+          id: top.id + '/' + h4.label,
+          label: h4.label,
+          type: 'group',
+          priority: priorityFromTags(h4.tags),
+          children: []
+        };
+        top.children.push(sub);
+        return;
+      }
+      if (/^-\s+/.test(line)) {
+        var li = extractTags(line.replace(/^-\s+/, ''));
+        if (section === 'base') {
+          if (!top) return;
+          var isEarly = li.tags.indexOf('早睡') >= 0 || li.label === '早睡';
+          var cutoff = '22:10';
+          li.tags.forEach(function (t) { var m = t.match(/^早睡\s+(\d{1,2}:\d{2})$/); if (m) cutoff = m[1]; });
+          top.children.push({
+            id: top.id + '/' + li.label,
+            label: li.label,
+            type: isEarly ? 'early' : 'counter',
+            cutoff: isEarly ? cutoff : undefined
+          });
+        } else if (section === 'craft' && top) {
+          var leaf = {
+            id: (sub ? sub.id : top.id) + '/' + li.label,
+            label: li.label,
+            type: 'leaf'
+          };
+          if (sub) sub.children.push(leaf);
+          else top.children.push(leaf);
+        }
+      }
+    });
+    if (!out.base.length) out.base = defaultChecklist().base;
+    if (!out.crafts.length) out.crafts = defaultChecklist().crafts;
+    // default priorities for known labels
+    out.crafts.forEach(function (c) {
+      if (c.type === 'record') c.priority = null;
+      if (c.priority === undefined) c.priority = PRIORITY_BY_LABEL[c.label] || null;
+      (c.children || []).forEach(function (g) {
+        if (g.type === 'group' && g.priority === undefined) g.priority = PRIORITY_BY_LABEL[g.label] || null;
+      });
+    });
+    return out;
+  }
+
+  function buildChecklistMarkdown() {
+    var out = ['# ' + (state.checklist.title || '打卡清单'), '', '## 底座'];
+    state.checklist.base.forEach(function (g) {
+      out.push('### ' + g.label);
+      (g.children || []).forEach(function (c) {
+        if (c.type === 'early') out.push('- ' + c.label + ' [早睡 ' + (c.cutoff || '22:10') + ']');
+        else out.push('- ' + c.label + ' [计数]');
+      });
+      out.push('');
+    });
+    out.push('## 手艺');
+    state.checklist.crafts.forEach(function (c) {
+      if (c.type === 'accumulation') {
+        out.push('### ' + c.label + ' [累计天]' + (c.priority ? ' [' + c.priority + ']' : ''));
+        out.push('');
+        return;
+      }
+      if (c.type === 'record') {
+        out.push('### ' + c.label + ' [记录] [不排]');
+        out.push('');
+        return;
+      }
+      out.push('### ' + c.label + ' [知识点]' + (c.priority ? ' [' + c.priority + ']' : ''));
+      var groups = (c.children || []).filter(function (x) { return x.type === 'group'; });
+      var leaves = (c.children || []).filter(function (x) { return x.type === 'leaf'; });
+      if (groups.length) {
+        groups.forEach(function (g) {
+          out.push('#### ' + g.label + (g.priority ? ' [' + g.priority + ']' : ''));
+          (g.children || []).forEach(function (l) { out.push('- ' + l.label); });
+        });
+      }
+      leaves.forEach(function (l) { out.push('- ' + l.label); });
+      out.push('');
+    });
+    return out.join('\n');
+  }
+
+  async function importChecklistFile(file) {
+    try {
+      var text = await readFileText(file);
+      var parsed = parseChecklistMarkdown(text);
+      if (!confirm('导入会替换当前清单；勾选记录按路径保留。继续？')) return;
+      state.checklist = parsed;
+      state.plan = { weekStart: null, days: {}, overrides: {} };
+      saveState();
+      render();
+      toast('清单已导入');
+    } catch (e) {
+      console.error(e);
+      toast('导入清单失败：' + (e.message || e));
+    }
+  }
+
+  // ---------- import old CSV (main log) ----------
+  function readFileText(file) {
+    return new Promise(function (resolve, reject) {
+      if (file.text) { file.text().then(resolve, reject); return; }
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(reader.error || new Error('read failed')); };
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+  function parseCSVText(text) {
+    text = String(text).replace(/^\uFEFF/, '');
+    var rows = [], row = [], field = '', inQuotes = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (inQuotes) {
+        if (c === '"') {
+          if (text[i + 1] === '"') { field += '"'; i++; }
+          else inQuotes = false;
+        } else field += c;
+      } else if (c === '"') inQuotes = true;
+      else if (c === ',') { row.push(field); field = ''; }
+      else if (c === '\n') { row.push(field); field = ''; rows.push(row); row = []; }
+      else if (c !== '\r') field += c;
+    }
+    if (field.length || row.length) { row.push(field); rows.push(row); }
+    return rows.filter(function (r) { return r && r.some(function (x) { return String(x).trim() !== ''; }); });
+  }
+  function parseWhen(value) {
+    var s = String(value || '').trim();
+    if (!s) return null;
+    var d = new Date(s.indexOf(' ') >= 0 ? s.replace(' ', 'T') : s);
+    if (isNaN(d.getTime())) return null;
+    return d.toISOString();
+  }
+  function importCSVText(text) {
+    var rows = parseCSVText(text);
+    if (rows.length < 2) throw new Error('文件里没有记录');
+    var header = rows[0].map(function (s) { return String(s).trim(); });
+    function col(name) { return header.indexOf(name); }
+    var dateIdx = col('日期'), timeIdx = col('时间'), textIdx = col('文本');
+    var thingIdx = col('事'), titleIdx = col('事标题'), levelIdx = col('层级'), parentIdx = col('父条目时间');
+    if (dateIdx < 0 || timeIdx < 0 || textIdx < 0) throw new Error('找不到“日期 / 时间 / 文本”列，可能不是旧版 CSV');
+    var imported = 0, skipped = 0, threadsCreated = 0;
+    for (var r = 1; r < rows.length; r++) {
+      var row = rows[r];
+      var date = String(row[dateIdx] || '').trim();
+      var at = parseWhen(row[timeIdx]);
+      var text = String(row[textIdx] || '');
+      if (!at || !text.trim()) { skipped++; continue; }
+      if (!date) date = fmtDate(new Date(at));
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { skipped++; continue; }
+      var label = thingIdx >= 0 ? String(row[thingIdx] || '').trim() : (titleIdx >= 0 ? String(row[titleIdx] || '').trim() : '未命名');
+      if (!label) label = '未命名';
+      var level = levelIdx >= 0 ? String(row[levelIdx] || '').trim() : '条目';
+      var day = ensureDay(date);
+      var key = date + '|' + label;
+      var thread = day.threads.filter(function (t) { return t.legacyKey === key; })[0];
+      if (!thread) {
+        var last = day.threads.length ? day.threads[day.threads.length - 1].color : -1;
+        thread = { id: uid(), color: pickColor(day, last), legacyKey: key, entries: [] };
+        day.threads.push(thread);
+        threadsCreated++;
+      }
+      if (level.indexOf('补充') >= 0 && parentIdx >= 0) {
+        var parentAt = parseWhen(row[parentIdx]);
+        var parent = parentAt && thread.entries.filter(function (e) { return e.at === parentAt; }).slice(-1)[0];
+        if (parent) {
+          if (!parent.supplements) parent.supplements = [];
+          if (!parent.supplements.some(function (s) { return s.at === at && s.text === text; })) {
+            parent.supplements.push({ id: uid(), text: text, at: at, photos: [] });
+            imported++;
+          } else skipped++;
+          continue;
+        }
+      }
+      if (thread.entries.some(function (e) { return e.at === at && e.text === text; })) { skipped++; continue; }
+      thread.entries.push({ id: uid(), text: text, at: at, photos: [], supplements: [] });
+      imported++;
+    }
+    if (!imported) throw new Error('没有可导入的新记录');
+    saveState();
+    renderMainStream();
+    return { imported: imported, skipped: skipped };
+  }
+  async function importCSVFile(file) {
+    try {
+      var text = await readFileText(file);
+      var res = importCSVText(text);
+      closeExport();
+      toast('导入 ' + res.imported + ' 条，跳过 ' + res.skipped + ' 条');
+    } catch (e) {
+      toast('导入失败：' + (e && e.message ? e.message : e));
+    }
   }
 
   // ---------- export ----------
   function csvEsc(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
-
   function buildCSV() {
-    var rows = [['日期', '事序号', '事标题', '层级', '父条目时间', '时间', '文本', '图片']];
+    var rows = [['条目日期', '事序号', '事标题', '层级', '父条目时间', '补充日期', '时间', '文本', '图片']];
     Object.keys(state.days).sort().forEach(function (date) {
       var day = state.days[date];
       threadsSorted(day).forEach(function (t, ti) {
         var title = threadLabel(t);
         entriesSorted(t).forEach(function (e) {
-          rows.push([date, '事' + (ti + 1), title, '条目', '', fullTime(e.at), e.text || '', (e.photos || []).map(photoName).join(';')]);
+          rows.push([date, '事' + (ti + 1), title, '条目', '', '', fullTime(e.at), e.text || '', (e.photos || []).map(photoName).join(';')]);
           (e.supplements || []).slice().sort(byAt).forEach(function (s) {
-            rows.push([date, '事' + (ti + 1), title, '补充', fullTime(e.at), fullTime(s.at), s.text || '', (s.photos || []).map(photoName).join(';')]);
+            rows.push([date, '事' + (ti + 1), title, '补充', fullTime(e.at), fmtDate(new Date(s.at)), fullTime(s.at), s.text || '', (s.photos || []).map(photoName).join(';')]);
           });
         });
       });
@@ -505,17 +1422,47 @@
     return '\ufeff' + rows.map(function (r) { return r.map(csvEsc).join(','); }).join('\r\n');
   }
 
+  function buildCheckinCSV() {
+    var rows = [['日期', '类别', '条目', '类型', '时间', '文本', '状态']];
+    Object.keys(state.checkins).sort().forEach(function (date) {
+      var ci = state.checkins[date];
+      state.checklist.base.forEach(function (g) {
+        rows.push([date, '底座', g.label, '勾选', '', '', ci.base[g.id] ? '已勾' : '未勾']);
+        (g.children || []).forEach(function (c) {
+          if (c.type === 'early') {
+            rows.push([date, '底座', g.label + '/' + c.label, '早睡', ci.earlySleep ? fullTime(ci.earlySleep.at) : '', '', ci.earlySleep ? '已勾' : '未勾']);
+          } else {
+            (ci.counters[c.id] || []).forEach(function (e) {
+              rows.push([date, '计数', g.label + '/' + c.label, '计数', fullTime(e.at), e.text || '', '1']);
+            });
+          }
+        });
+      });
+      state.checklist.crafts.forEach(function (c) {
+        if (c.type === 'accumulation') {
+          rows.push([date, '累计', c.label, '累计天', '', '', ci.accumulated[c.id] ? '已勾' : '']);
+        } else if (c.type === 'record') {
+          (ci.other || []).forEach(function (e) {
+            rows.push([date, '其他', c.label, '记录', fullTime(e.at), e.text || '', '1']);
+          });
+        }
+      });
+    });
+    Object.keys(state.progress).sort().forEach(function (leafId) {
+      rows.push([state.progress[leafId], '知识点', leafId, '通过', state.progress[leafId], '', '已通过']);
+    });
+    return '\ufeff' + rows.map(function (r) { return r.map(csvEsc).join(','); }).join('\r\n');
+  }
+
   function buildJSON() {
     return JSON.stringify({ app: 'NewCure', exportedAt: new Date().toISOString(), state: state }, null, 2);
   }
-
   function readingPhotos(ids) {
     if (!ids || !ids.length) return '';
     return '<div class="photos">' + ids.map(function (id) {
       return '<img src="' + photoName(id) + '" alt="" loading="lazy">';
     }).join('') + '</div>';
   }
-
   function buildReadingHTML() {
     var css = 'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;max-width:760px;margin:0 auto;padding:24px 16px;background:#f6f4ef;color:#22211e;line-height:1.7}' +
       'h1{font-size:20px;margin:0 0 4px}h2{font-size:14px;color:#8d877c;margin:30px 0 8px;font-weight:600}' +
@@ -525,13 +1472,11 @@
       '.supp{margin-left:18px;border-left:2px dashed #ddd;padding-left:10px}' +
       '.time{font-size:11px;color:#8d877c;margin-bottom:2px}.text{white-space:pre-wrap;font-size:15px}' +
       '.photos img{width:90px;height:90px;object-fit:cover;border-radius:8px;margin:6px 6px 0 0}';
-
     var out = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width, initial-scale=1">' +
       '<title>NewCure 记录</title><style>' + css + '</style></head><body>' +
       '<h1>NewCure 记录</h1>' +
       '<div class="goal">' + escapeHtml(state.goal).replace(/\n/g, '<br>') + '</div>';
-
     Object.keys(state.days).sort().forEach(function (date) {
       out += '<h2>' + escapeHtml(date) + '</h2>';
       var day = state.days[date];
@@ -578,88 +1523,55 @@
     }
     return t;
   })();
-
   function crc32(bytes) {
     var c = 0xffffffff;
     for (var i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
     return (c ^ 0xffffffff) >>> 0;
   }
-
   function makeZip(files) {
     var enc = new TextEncoder();
-    var chunks = [];
-    var central = [];
-    var offset = 0;
+    var chunks = [], central = [], offset = 0;
     var now = new Date();
     var time = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
     var date = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
-
     files.forEach(function (f) {
       var name = enc.encode(f.name);
       var data = f.data;
       var crc = crc32(data);
-
       var lh = new Uint8Array(30 + name.length);
       var lv = new DataView(lh.buffer);
-      lv.setUint32(0, 0x04034b50, true);
-      lv.setUint16(4, 20, true);
-      lv.setUint16(6, 0x0800, true);
-      lv.setUint16(8, 0, true);
-      lv.setUint16(10, time, true);
-      lv.setUint16(12, date, true);
-      lv.setUint32(14, crc, true);
-      lv.setUint32(18, data.length, true);
-      lv.setUint32(22, data.length, true);
-      lv.setUint16(26, name.length, true);
-      lv.setUint16(28, 0, true);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+      lv.setUint16(8, 0, true); lv.setUint16(10, time, true); lv.setUint16(12, date, true);
+      lv.setUint32(14, crc, true); lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true);
+      lv.setUint16(26, name.length, true); lv.setUint16(28, 0, true);
       lh.set(name, 30);
-      chunks.push(lh);
-      chunks.push(data);
-
+      chunks.push(lh); chunks.push(data);
       var ch = new Uint8Array(46 + name.length);
       var cv = new DataView(ch.buffer);
-      cv.setUint32(0, 0x02014b50, true);
-      cv.setUint16(4, 20, true);
-      cv.setUint16(6, 20, true);
-      cv.setUint16(8, 0x0800, true);
-      cv.setUint16(10, 0, true);
-      cv.setUint16(12, time, true);
-      cv.setUint16(14, date, true);
-      cv.setUint32(16, crc, true);
-      cv.setUint32(20, data.length, true);
-      cv.setUint32(24, data.length, true);
-      cv.setUint16(28, name.length, true);
-      cv.setUint16(30, 0, true);
-      cv.setUint16(32, 0, true);
-      cv.setUint16(34, 0, true);
-      cv.setUint16(36, 0, true);
-      cv.setUint32(38, 0, true);
-      cv.setUint32(42, offset, true);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true); cv.setUint16(12, time, true);
+      cv.setUint16(14, date, true); cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true);
+      cv.setUint32(24, data.length, true); cv.setUint16(28, name.length, true); cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true); cv.setUint16(34, 0, true); cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true); cv.setUint32(42, offset, true);
       ch.set(name, 46);
       central.push(ch);
       offset += lh.length + data.length;
     });
-
     var centralSize = central.reduce(function (a, c) { return a + c.length; }, 0);
     var end = new Uint8Array(22);
     var ev = new DataView(end.buffer);
-    ev.setUint32(0, 0x06054b50, true);
-    ev.setUint16(4, 0, true);
-    ev.setUint16(6, 0, true);
-    ev.setUint16(8, files.length, true);
-    ev.setUint16(10, files.length, true);
-    ev.setUint32(12, centralSize, true);
-    ev.setUint32(16, offset, true);
-    ev.setUint16(20, 0, true);
-
-    var parts = chunks.concat(central);
-    parts.push(end);
-    return new Blob(parts, { type: 'application/zip' });
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(4, 0, true); ev.setUint16(6, 0, true);
+    ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, centralSize, true); ev.setUint32(16, offset, true); ev.setUint16(20, 0, true);
+    return new Blob(chunks.concat(central, [end]), { type: 'application/zip' });
   }
 
   async function buildZip() {
     var files = [];
     files.push({ name: 'data.csv', data: new TextEncoder().encode(buildCSV()) });
+    files.push({ name: 'checkin.csv', data: new TextEncoder().encode(buildCheckinCSV()) });
+    files.push({ name: 'checklist.md', data: new TextEncoder().encode(buildChecklistMarkdown()) });
     files.push({ name: 'data.json', data: new TextEncoder().encode(buildJSON()) });
     files.push({ name: 'index.html', data: new TextEncoder().encode(buildReadingHTML()) });
     var ids = collectPhotoIds();
@@ -673,7 +1585,6 @@
     }
     return makeZip(files);
   }
-
   function downloadBlob(blob, name) {
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -683,22 +1594,16 @@
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
   }
-
   async function exportZip() {
     try {
       var zip = await buildZip();
       var filename = 'NewCure_' + fmtDate(new Date()) + '.zip';
-      var file;
-      try { file = new File([zip], filename, { type: 'application/zip' }); }
-      catch (e) { file = null; }
+      var file = null;
+      try { file = new File([zip], filename, { type: 'application/zip' }); } catch (e) { file = null; }
       state.lastExport = new Date().toISOString();
       saveState();
-
       var canShare = false;
-      try {
-        canShare = !!(file && navigator.canShare && navigator.canShare({ files: [file] }));
-      } catch (e) { canShare = false; }
-
+      try { canShare = !!(file && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) { canShare = false; }
       if (canShare && navigator.share && file) {
         try {
           await navigator.share({ files: [file], title: 'NewCure 记录' });
@@ -717,146 +1622,10 @@
       toast('导出失败：' + (e && e.message ? e.message : e));
     }
   }
-
-  // ---------- import old CSV ----------
-  function readFileText(file) {
-    return new Promise(function (resolve, reject) {
-      if (file.text) { file.text().then(resolve, reject); return; }
-      var reader = new FileReader();
-      reader.onload = function () { resolve(String(reader.result || '')); };
-      reader.onerror = function () { reject(reader.error || new Error('read failed')); };
-      reader.readAsText(file, 'utf-8');
-    });
-  }
-
-  function parseCSVText(text) {
-    text = String(text).replace(/^\uFEFF/, '');
-    var rows = [], row = [], field = '', inQuotes = false;
-    for (var i = 0; i < text.length; i++) {
-      var c = text[i];
-      if (inQuotes) {
-        if (c === '"') {
-          if (text[i + 1] === '"') { field += '"'; i++; }
-          else inQuotes = false;
-        } else {
-          field += c;
-        }
-      } else if (c === '"') {
-        inQuotes = true;
-      } else if (c === ',') {
-        row.push(field); field = '';
-      } else if (c === '\n') {
-        row.push(field); field = '';
-        rows.push(row); row = [];
-      } else if (c !== '\r') {
-        field += c;
-      }
-    }
-    if (field.length || row.length) { row.push(field); rows.push(row); }
-    return rows.filter(function (r) {
-      return r && r.some(function (x) { return String(x).trim() !== ''; });
-    });
-  }
-
-  function parseWhen(value) {
-    var s = String(value || '').trim();
-    if (!s) return null;
-    var d = new Date(s.indexOf(' ') >= 0 ? s.replace(' ', 'T') : s);
-    if (isNaN(d.getTime())) return null;
-    return d.toISOString();
-  }
-
-  function importCSVText(text) {
-    var rows = parseCSVText(text);
-    if (rows.length < 2) throw new Error('文件里没有记录');
-    var header = rows[0].map(function (s) { return String(s).trim(); });
-    function col(name) { return header.indexOf(name); }
-    var dateIdx = col('日期');
-    var timeIdx = col('时间');
-    var textIdx = col('文本');
-    var thingIdx = col('事');
-    var titleIdx = col('事标题');
-    var levelIdx = col('层级');
-    var parentIdx = col('父条目时间');
-    if (dateIdx < 0 || timeIdx < 0 || textIdx < 0) {
-      throw new Error('找不到“日期 / 时间 / 文本”列，可能不是旧版 CSV');
-    }
-
-    var imported = 0, skipped = 0, threadsCreated = 0;
-    for (var r = 1; r < rows.length; r++) {
-      var row = rows[r];
-      var date = String(row[dateIdx] || '').trim();
-      var timeStr = String(row[timeIdx] || '').trim();
-      var text = String(row[textIdx] || '');
-      var at = parseWhen(timeStr);
-      if (!at) { skipped++; continue; }
-      if (!date) date = fmtDate(new Date(at));
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { skipped++; continue; }
-      if (!text.trim()) { skipped++; continue; }
-
-      var label = thingIdx >= 0 ? String(row[thingIdx] || '').trim()
-        : (titleIdx >= 0 ? String(row[titleIdx] || '').trim() : '未命名');
-      if (!label) label = '未命名';
-      var level = levelIdx >= 0 ? String(row[levelIdx] || '').trim() : '条目';
-
-      var day = ensureDay(date);
-      var key = date + '|' + label;
-      var thread = day.threads.filter(function (t) { return t.legacyKey === key; })[0];
-      if (!thread) {
-        var last = day.threads.length ? day.threads[day.threads.length - 1].color : -1;
-        thread = { id: uid(), color: pickColor(day, last), legacyKey: key, entries: [] };
-        day.threads.push(thread);
-        threadsCreated++;
-      }
-
-      if (level.indexOf('补充') >= 0 && parentIdx >= 0) {
-        var parentAt = parseWhen(row[parentIdx]);
-        var parent = parentAt && thread.entries.filter(function (e) { return e.at === parentAt; }).slice(-1)[0];
-        if (parent) {
-          if (!parent.supplements) parent.supplements = [];
-          var dupSup = parent.supplements.some(function (s) { return s.at === at && s.text === text; });
-          if (!dupSup) { parent.supplements.push({ id: uid(), text: text, at: at, photos: [] }); imported++; }
-          else skipped++;
-          continue;
-        }
-      }
-
-      var exists = thread.entries.some(function (e) { return e.at === at && e.text === text; });
-      if (exists) { skipped++; continue; }
-      thread.entries.push({ id: uid(), text: text, at: at, photos: [], supplements: [] });
-      imported++;
-    }
-
-    if (!imported) throw new Error('没有可导入的新记录');
-    saveState();
-    render();
-    return { imported: imported, skipped: skipped, threads: threadsCreated };
-  }
-
-  async function importCSVFile(file) {
-    try {
-      var text = await readFileText(file);
-      var res = importCSVText(text);
-      closeExport();
-      toast('导入 ' + res.imported + ' 条，跳过 ' + res.skipped + ' 条');
-    } catch (e) {
-      toast('导入失败：' + (e && e.message ? e.message : e));
-    }
-  }
-
-  // ---------- goal ----------
-  function openGoal() {
-    el.goalInput.value = state.goal || DEFAULT_GOAL;
-    el.goalSheet.classList.add('open');
-    setTimeout(function () { el.goalInput.focus(); }, 60);
-  }
-  function closeGoal() { el.goalSheet.classList.remove('open'); }
-  function saveGoal() {
-    var v = el.goalInput.value.trim();
-    state.goal = v || DEFAULT_GOAL;
-    saveState();
-    closeGoal();
-    render();
+  function exportChecklistMarkdown() {
+    var md = buildChecklistMarkdown();
+    downloadBlob(new Blob([md], { type: 'text/markdown;charset=utf-8' }), 'NewCure_checklist.md');
+    toast('已下载清单 Markdown');
   }
 
   // ---------- export sheet ----------
@@ -898,39 +1667,108 @@
     setTimeout(function () { t.remove(); }, 1900);
   }
 
-  // ---------- init ----------
+  // ---------- demo ----------
+  function demoState() {
+    var d = fmtDate(new Date());
+    function at(h, m, s) { return new Date(d + 'T' + pad(h) + ':' + pad(m) + ':' + pad(s || 0)).toISOString(); }
+    var cl = defaultChecklist();
+    cl.crafts[0].children = [
+      { id: '专业/数学', label: '数学', type: 'group', children: [
+        { id: '专业/数学/泰勒展开', label: '泰勒展开', type: 'leaf' },
+        { id: '专业/数学/极限', label: '极限', type: 'leaf' },
+        { id: '专业/数学/导数', label: '导数', type: 'leaf' },
+        { id: '专业/数学/积分', label: '积分', type: 'leaf' },
+        { id: '专业/数学/级数', label: '级数', type: 'leaf' },
+        { id: '专业/数学/微分方程', label: '微分方程', type: 'leaf' },
+        { id: '专业/数学/中值定理', label: '中值定理', type: 'leaf' },
+        { id: '专业/数学/多元微分', label: '多元微分', type: 'leaf' },
+        { id: '专业/数学/重积分', label: '重积分', type: 'leaf' },
+        { id: '专业/数学/曲线积分', label: '曲线积分', type: 'leaf' },
+        { id: '专业/数学/常微分方程', label: '常微分方程', type: 'leaf' },
+        { id: '专业/数学/无穷级数', label: '无穷级数', type: 'leaf' }
+      ] }
+    ];
+    var days = {};
+    days[d] = { date: d, threads: [
+      { id: 't1', color: 0, entries: [
+        { id: 'e1', text: '吃早餐。', at: at(8, 15, 3), photos: [], supplements: [] },
+        { id: 'e2', text: '吃完了，顺路买了瓶水。', at: at(8, 40, 12), photos: [], supplements: [] }
+      ] }
+    ] };
+    var checkins = {};
+    checkins[d] = {
+      base: { '健康': true, '精力': true, '身材': false },
+      counters: {
+        '健康/少久坐': [
+          { id: 'c1', at: at(9, 15), text: '起来走了 5 分钟' },
+          { id: 'c2', at: at(14, 20), text: '站立办公 10 分钟' }
+        ],
+        '健康/体态意识': [{ id: 'c3', at: at(11, 5), text: '' }],
+        '精力/小憩': [{ id: 'c4', at: at(13, 10), text: '午休 20 分钟' }]
+      },
+      earlySleep: { at: at(21, 45) },
+      accumulated: { '英语': true },
+      passedToday: {},
+      other: [
+        { id: 'o1', at: at(14, 5), text: '查了一下“注意力残留”，顺手记一句。' },
+        { id: 'o2', at: addDays(d, -1) + 'T21:10:00', text: '看到“最小启动项”的说法，记一下。' }
+      ]
+    };
+    var progress = {};
+    progress['专业/数学/泰勒展开'] = addDays(d, -1);
+    progress['专业/数学/极限'] = d;
+    progress['专业/数学/导数'] = d;
+    progress['专业/数学/积分'] = addDays(d, -1);
+    progress['专业/数学/级数'] = addDays(d, -2);
+    var plan = { weekStart: weekStart(d), days: {}, overrides: {} };
+    plan.days[d] = ['专业', '英语', '逻辑'];
+    return normalizeState({
+      version: 3,
+      goal: DEFAULT_GOAL,
+      season: { start: '2026-11-26', end: null },
+      days: days,
+      checklist: cl,
+      checkins: checkins,
+      progress: progress,
+      plan: plan,
+      lastExport: null
+    });
+  }
+
+  // ---------- dom refs ----------
   var el = {
-    goalSeason: $('goalSeason'),
-    goalText: $('goalText'),
-    dayLabel: $('dayLabel'),
-    stream: $('stream'),
-    storageWarn: $('storageWarn'),
-    sheet: $('sheet'),
-    sheetTitle: $('sheetTitle'),
-    parentQuote: $('parentQuote'),
-    sheetText: $('sheetText'),
-    sheetTime: $('sheetTime'),
-    composerPhotos: $('composerPhotos'),
-    photoInput: $('photoInput'),
-    sheetSave: $('sheetSave'),
-    sheetCancel: $('sheetCancel'),
-    goalSheet: $('goalSheet'),
-    goalInput: $('goalInput'),
-    exportSheet: $('exportSheet'),
-    exportLast: $('exportLast'),
+    goalSeason: $('goalSeason'), goalText: $('goalText'), seasonRange: $('seasonRange'),
+    dayLabel: $('dayLabel'), stream: $('stream'), storageWarn: $('storageWarn'),
+    startupBase: $('startupBase'), startupCraft: $('startupCraft'), adjustPlan: $('adjustPlan'),
+    checkinCount: $('checkinCount'), checkinBody: $('checkinBody'), checkinToggle: $('checkinToggle'),
+    pastNote: $('pastNote'), checklistInput: $('checklistInput'),
+    sheet: $('sheet'), sheetTitle: $('sheetTitle'), parentQuote: $('parentQuote'),
+    sheetText: $('sheetText'), sheetTime: $('sheetTime'), composerPhotos: $('composerPhotos'),
+    photoInput: $('photoInput'), sheetSave: $('sheetSave'), sheetCancel: $('sheetCancel'),
+    goalSheet: $('goalSheet'), goalInput: $('goalInput'), goalStart: $('goalStart'), goalEnd: $('goalEnd'),
+    eventSheet: $('eventSheet'), eventTitle: $('eventTitle'), eventText: $('eventText'),
+    eventTime: $('eventTime'), eventSave: $('eventSave'), eventCancel: $('eventCancel'),
+    planSheet: $('planSheet'), planOptions: $('planOptions'), planSave: $('planSave'), planCancel: $('planCancel'),
+    exportSheet: $('exportSheet'), exportLast: $('exportLast'),
     importInput: $('importInput'),
-    viewer: $('viewer'),
-    viewerImg: $('viewerImg'),
-    installBtn: $('installBtn')
+    installLink: $('installLink'), installSheet: $('installSheet'), installClose: $('installClose'),
+    viewer: $('viewer'), viewerImg: $('viewerImg'), installBtn: $('installBtn')
   };
 
+  // ---------- events ----------
   function bindEvents() {
-    $('prevDay').addEventListener('click', function () { currentDate = addDays(currentDate, -1); render(); });
-    $('nextDay').addEventListener('click', function () { currentDate = addDays(currentDate, 1); render(); });
-    $('todayBtn').addEventListener('click', function () { currentDate = fmtDate(new Date()); render(); });
+    $('prevDay').addEventListener('click', function () { currentDate = addDays(currentDate, -1); ui.open = {}; render(); });
+    $('nextDay').addEventListener('click', function () { currentDate = addDays(currentDate, 1); ui.open = {}; render(); });
+    $('todayBtn').addEventListener('click', function () { currentDate = fmtDate(new Date()); ui.open = {}; render(); });
     $('newThread').addEventListener('click', function () { openComposer('newThread'); });
     $('editGoal').addEventListener('click', openGoal);
     $('exportBtn').addEventListener('click', openExport);
+    $('adjustPlan').addEventListener('click', openPlanSheet);
+    el.checkinToggle.addEventListener('click', function () { ui.checkinOpen = !ui.checkinOpen; renderCheckin(); });
+    el.checklistInput.addEventListener('change', function () {
+      if (el.checklistInput.files && el.checklistInput.files[0]) importChecklistFile(el.checklistInput.files[0]);
+      el.checklistInput.value = '';
+    });
     el.sheetSave.addEventListener('click', saveComposer);
     el.sheetCancel.addEventListener('click', function () { closeComposer(true); });
     el.photoInput.addEventListener('change', function () {
@@ -939,24 +1777,33 @@
     });
     $('goalSave').addEventListener('click', saveGoal);
     $('goalCancel').addEventListener('click', closeGoal);
+    el.eventSave.addEventListener('click', saveEvent);
+    el.eventCancel.addEventListener('click', closeEventComposer);
+    el.planSave.addEventListener('click', savePlan);
+    el.planCancel.addEventListener('click', closePlanSheet);
     $('exportClose').addEventListener('click', closeExport);
     $('exportShare').addEventListener('click', exportZip);
+    $('exportChecklist').addEventListener('click', exportChecklistMarkdown);
+    el.installLink.addEventListener('click', function () { el.installSheet.classList.add('open'); });
+    el.installClose.addEventListener('click', function () { el.installSheet.classList.remove('open'); });
     el.importInput.addEventListener('change', function () {
       if (el.importInput.files && el.importInput.files[0]) importCSVFile(el.importInput.files[0]);
       el.importInput.value = '';
     });
     $('viewerClose').addEventListener('click', closeViewer);
     el.viewer.addEventListener('click', closeViewer);
-
     el.sheet.addEventListener('click', function (ev) { if (ev.target === el.sheet) closeComposer(true); });
     el.goalSheet.addEventListener('click', function (ev) { if (ev.target === el.goalSheet) closeGoal(); });
+    el.eventSheet.addEventListener('click', function (ev) { if (ev.target === el.eventSheet) closeEventComposer(); });
+    el.planSheet.addEventListener('click', function (ev) { if (ev.target === el.planSheet) closePlanSheet(); });
     el.exportSheet.addEventListener('click', function (ev) { if (ev.target === el.exportSheet) closeExport(); });
-
+    el.installSheet.addEventListener('click', function (ev) { if (ev.target === el.installSheet) el.installSheet.classList.remove('open'); });
     window.addEventListener('pagehide', function () {
       if (db && !DEMO) idbPut('kv', state, 'state').catch(function () {});
     });
   }
 
+  // ---------- init ----------
   async function init() {
     bindEvents();
     try {
@@ -967,15 +1814,16 @@
       showWarn('本地数据库不可用：记录只能保存在当前页面，关掉就会丢；请先导出备份，或用 Chrome 打开 HTTPS 地址。');
     }
     state = await loadState();
+    if (DEMO) {
+      ui.open = { '健康': true, '专业': true, '专业/数学': true, '其他': true };
+    }
     render();
     setupInstall();
-
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', syncViewport);
       window.visualViewport.addEventListener('scroll', syncViewport);
     }
     syncViewport();
-
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(function () {});
     }

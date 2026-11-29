@@ -22,9 +22,13 @@
   <div class="goal-card">
     <div class="goal-season" id="goalSeason"></div>
     <div class="goal-text" id="goalText"></div>
-    <div class="goal-actions">
-      <button class="link" id="editGoal">编辑目标</button>
-      <button class="link" id="exportBtn">导出</button>
+    <div class="goal-foot">
+      <span class="season-range" id="seasonRange"></span>
+      <span class="goal-actions">
+        <button class="link" id="installLink">安装</button>
+        <button class="link" id="editGoal">编辑目标</button>
+        <button class="link" id="exportBtn">导出</button>
+      </span>
     </div>
   </div>
 </header>
@@ -37,6 +41,33 @@
 </nav>
 
 <div id="storageWarn" class="warn" hidden></div>
+
+<section class="startup" id="startupBox">
+  <div class="startup-head">
+    <span class="startup-title">今日启动项</span>
+    <button class="startup-edit" id="adjustPlan">调整</button>
+  </div>
+  <div class="startup-line" id="startupBase"></div>
+  <div class="startup-line" id="startupCraft"></div>
+</section>
+
+<section class="checkin" id="checkinBox">
+  <div class="ck-head">
+    <div class="ck-head-left">
+      <span class="ck-title">今日打卡</span>
+      <span class="ck-count" id="checkinCount"></span>
+    </div>
+    <div class="ck-head-tools">
+      <label class="ck-import">导入清单
+        <input type="file" id="checklistInput" accept=".md,.markdown,text/markdown" hidden>
+      </label>
+      <button class="ck-toggle" id="checkinToggle">收起 ▴</button>
+    </div>
+  </div>
+  <div id="checkinBody"></div>
+  <div id="pastNote" class="ck-past" hidden>过去的打卡只读</div>
+</section>
+
 <main id="stream"></main>
 
 <div class="new-thread"><button id="newThread">+ 新的一件事</button></div>
@@ -73,10 +104,66 @@
   <div class="sheet-inner">
     <div class="sheet-title">当前阶段目标</div>
     <textarea id="goalInput" placeholder="第一行是阶段名，其余是说明"></textarea>
+    <div class="goal-dates">
+      <label>开始日期<input type="date" id="goalStart"></label>
+      <label>结束日期<input type="date" id="goalEnd"></label>
+    </div>
     <div class="sheet-actions">
       <span class="spacer"></span>
       <button id="goalCancel">取消</button>
       <button class="primary" id="goalSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 打卡计数/其他 记一条 -->
+<div class="sheet" id="eventSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title" id="eventTitle"></div>
+    <textarea id="eventText" placeholder="写点什么（计数条目可空）"></textarea>
+    <label class="time-label">时间
+      <input type="datetime-local" id="eventTime">
+    </label>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="eventCancel">取消</button>
+      <button class="primary" id="eventSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 今日启动项调整 -->
+<div class="sheet" id="planSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title">调整今日启动项（选 3 个）</div>
+    <div class="plan-options" id="planOptions"></div>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="planCancel">取消</button>
+      <button class="primary" id="planSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 安装说明 -->
+<div class="sheet" id="installSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title">安装到桌面</div>
+    <div class="install-steps">
+      <p><b>先试 Chrome：</b>右上角菜单 → <b>添加到主屏幕</b>。它会生成一个快捷方式；能不能变成独立应用取决于小米/Chrome 是否支持。</p>
+      <p><b>如果安装提示“正在安装”但没图标：</b>这是小米系统对 Chrome WebAPK 的限制，不是网页坏了。</p>
+      <p><b>要真正的安装包：</b></p>
+      <ol>
+        <li>电脑打开 <code>pwabuilder.com</code></li>
+        <li>输入 <code>https://dxx399.github.io/NewCure/</code></li>
+        <li>选 Android，下载 APK</li>
+        <li>传到手机，允许“未知来源”安装</li>
+      </ol>
+      <p class="hint">APK 仍然打开同一个网页，数据还是手机本地那份；更新网页后 APK 也会跟着更新。</p>
+    </div>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button class="primary" id="installClose">知道了</button>
     </div>
   </div>
 </div>
@@ -86,7 +173,13 @@
   <div class="sheet-inner">
     <div class="sheet-title">导出</div>
     <div class="export-last" id="exportLast"></div>
-    <p class="hint">会打成一个 ZIP：<code>data.csv</code> + <code>images/</code> + 可阅读的 <code>index.html</code>。手机上可以直接分享到微信/QQ；不支持分享时会下载。</p>
+    <p class="hint">会打成一个 ZIP：<code>data.csv</code> + <code>checkin.csv</code> + <code>checklist.md</code> + <code>images/</code> + 可阅读的 <code>index.html</code>。手机上可以直接分享到微信/QQ；不支持分享时会下载。</p>
+
+    <div class="import-block">
+      <div class="import-title">清单</div>
+      <p class="hint">导出当前清单为 Markdown，自己改完再回到“今日打卡 → 导入清单”导入。</p>
+      <button class="photo-btn" id="exportChecklist">导出清单 Markdown</button>
+    </div>
 
     <div class="import-block">
       <div class="import-title">导入旧 CSV</div>

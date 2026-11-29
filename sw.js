@@ -1,4 +1,4 @@
-const CACHE = 'newcure-v2';
+const CACHE = 'newcure-v3';
 const ASSETS = [
   './',
   './index.html',

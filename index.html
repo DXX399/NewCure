@@ -47,8 +47,7 @@
     <span class="startup-title">今日启动项</span>
     <button class="startup-edit" id="adjustPlan">调整</button>
   </div>
-  <div class="startup-line" id="startupBase"></div>
-  <div class="startup-line" id="startupCraft"></div>
+  <div class="startup-line" id="startupLine"></div>
 </section>
 
 <section class="checkin" id="checkinBox">
@@ -168,12 +167,76 @@
   </div>
 </div>
 
+<!-- 早睡截止时间 -->
+<div class="sheet" id="earlySheet">
+  <div class="sheet-inner">
+    <div class="sheet-title">早睡截止时间</div>
+    <p class="hint">每天在这个时间之前才能勾“早睡”；勾了就锁定。</p>
+    <label class="field-label">截止时间
+      <input type="time" id="earlyCutoff">
+    </label>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="earlyCancel">取消</button>
+      <button class="primary" id="earlySave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 添加知识点/子类 -->
+<div class="sheet" id="knowledgeSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title" id="knowledgeTitle">添加知识点</div>
+    <label class="field-label">名称
+      <input type="text" id="knowledgeName" placeholder="例如：泰勒展开">
+    </label>
+    <label class="field-label" id="knowledgePriorityWrap">优先级
+      <select id="knowledgePriority">
+        <option value="">不排</option>
+        <option value="T1">T1</option>
+        <option value="T2">T2</option>
+        <option value="T3">T3</option>
+        <option value="T4">T4</option>
+        <option value="T5">T5</option>
+      </select>
+    </label>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="knowledgeCancel">取消</button>
+      <button class="primary" id="knowledgeSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 其他条目归类 -->
+<div class="sheet" id="classifySheet">
+  <div class="sheet-inner">
+    <div class="sheet-title">归类这条“其他”</div>
+    <p class="hint">只做分类，不计入知识点进度；方向里会显示“相关笔记”。</p>
+    <div class="plan-options" id="classifyOptions"></div>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="classifyCancel">取消</button>
+      <button class="primary" id="classifySave">保存</button>
+    </div>
+  </div>
+</div>
+
 <!-- 导出 -->
 <div class="sheet" id="exportSheet">
   <div class="sheet-inner">
     <div class="sheet-title">导出</div>
     <div class="export-last" id="exportLast"></div>
     <p class="hint">会打成一个 ZIP：<code>data.csv</code> + <code>checkin.csv</code> + <code>checklist.md</code> + <code>images/</code> + 可阅读的 <code>index.html</code>。手机上可以直接分享到微信/QQ；不支持分享时会下载。</p>
+
+    <div class="export-range">
+      <div class="import-title">导出范围</div>
+      <div class="date-row">
+        <label>开始日期<input type="date" id="exportStart"></label>
+        <label>结束日期<input type="date" id="exportEnd"></label>
+      </div>
+      <p class="hint">默认从上次导出日（含）到今天；会保留一天重叠，防止漏掉当天后来补的内容。</p>
+    </div>
 
     <div class="import-block">
       <div class="import-title">清单</div>
@@ -190,8 +253,10 @@
     </div>
 
     <div class="sheet-actions">
+      <button id="exportFull" class="photo-btn">完整导出（全部数据）</button>
+      <span class="spacer"></span>
       <button id="exportClose">取消</button>
-      <button class="primary" id="exportShare">分享 / 下载 ZIP</button>
+      <button class="primary" id="exportShare">分享 / 下载所选范围</button>
     </div>
   </div>
 </div>

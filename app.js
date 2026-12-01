@@ -16,7 +16,7 @@
   var deferredPrompt = null;
   var saveTimer = null;
   var photoCache = new Map();
-  var ui = { open: {}, checkinOpen: true, planSelection: null };
+  var ui = { open: {}, checkinOpen: false, planEditors: null, classifyOtherId: null, classifyValue: '', knowledgeParent: null, knowledgeMode: 'leaf', earlyChildId: null };
 
   // ---------- utils ----------
   function $(id) { return document.getElementById(id); }
@@ -40,7 +40,7 @@
     });
   }
   function threadLabel(t) {
-    var e = entriesSorted(t)[0];
+    var e = t.entries[0];
     if (!e) return '未命名';
     var s = String(e.text || '').replace(/\s+/g, ' ').trim();
     return s.length > 24 ? s.slice(0, 24) + '…' : s;
@@ -125,7 +125,7 @@
   // ---------- state ----------
   function defaultState() {
     return {
-      version: 3,
+      version: 4,
       goal: DEFAULT_GOAL,
       season: { start: '2026-11-26', end: null },
       days: {},
@@ -149,12 +149,36 @@
     if (!s.progress) s.progress = {};
     if (!s.plan) s.plan = { weekStart: null, days: {}, overrides: {} };
     if (!s.plan.overrides) s.plan.overrides = {};
-    s.version = 3;
+    var oldVersion = Number(s.version || 0);
+    if (oldVersion < 4) {
+      Object.keys(s.checkins).forEach(function (date) {
+        var ci = s.checkins[date];
+        if (!ci) return;
+        if (!ci.counterNotes) ci.counterNotes = {};
+        Object.keys(ci.counters || {}).forEach(function (itemId) {
+          var events = ci.counters[itemId] || [];
+          var kept = [];
+          events.forEach(function (e) {
+            var text = String(e.text || '').trim();
+            kept.push({ id: e.id || uid(), at: e.at || new Date().toISOString() });
+            if (text) {
+              if (!ci.counterNotes[itemId]) ci.counterNotes[itemId] = [];
+              var exists = ci.counterNotes[itemId].some(function (n) {
+                return n.at === e.at && String(n.text || '') === text;
+              });
+              if (!exists) ci.counterNotes[itemId].push({ id: uid(), at: e.at || new Date().toISOString(), text: text });
+            }
+          });
+          ci.counters[itemId] = kept;
+        });
+      });
+    }
+    s.version = 4;
     return s;
   }
 
   function emptyCheckin() {
-    return { base: {}, counters: {}, earlySleep: null, accumulated: {}, passedToday: {}, other: [] };
+    return { base: {}, counters: {}, counterNotes: {}, earlySleep: null, accumulated: {}, passedToday: {}, other: [] };
   }
   function getCheckin(date) {
     return state.checkins[date] || emptyCheckin();
@@ -162,6 +186,22 @@
   function ensureCheckin(date) {
     if (!state.checkins[date]) state.checkins[date] = emptyCheckin();
     return state.checkins[date];
+  }
+  function hasCheckinActivity(ci) {
+    if (!ci) return false;
+    if (Object.keys(ci.base || {}).some(function (k) { return !!ci.base[k]; })) return true;
+    if (Object.keys(ci.counters || {}).some(function (k) { return (ci.counters[k] || []).length > 0; })) return true;
+    if (Object.keys(ci.counterNotes || {}).some(function (k) { return (ci.counterNotes[k] || []).length > 0; })) return true;
+    if (ci.earlySleep) return true;
+    if (Object.keys(ci.accumulated || {}).some(function (k) { return !!ci.accumulated[k]; })) return true;
+    if (Object.keys(ci.passedToday || {}).some(function (k) { return !!ci.passedToday[k]; })) return true;
+    if ((ci.other || []).length > 0) return true;
+    return false;
+  }
+  function pruneEmptyCheckins() {
+    Object.keys(state.checkins || {}).forEach(function (d) {
+      if (!hasCheckinActivity(state.checkins[d])) delete state.checkins[d];
+    });
   }
 
   // ---------- IndexedDB ----------
@@ -215,6 +255,7 @@
     if (DEMO || !db) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
+      pruneEmptyCheckins();
       idbPut('kv', state, 'state').catch(function (e) {
         console.warn('save failed', e);
         showWarn('保存失败：浏览器可能不允许本地存储，请先导出备份。');
@@ -388,7 +429,7 @@
       if (d > date) return;
       var ci = state.checkins[d];
       (ci.other || []).forEach(function (e) {
-        out.push({ id: e.id, at: e.at, text: e.text, date: fmtDate(new Date(e.at)) });
+        out.push({ id: e.id, at: e.at, text: e.text, category: e.category || null, date: fmtDate(new Date(e.at)) });
       });
     });
     out.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
@@ -491,9 +532,13 @@
   }
   function ensurePlan(date) {
     var ws = weekStart(date);
-    if (!state.plan || state.plan.weekStart !== ws || !state.plan.days || !Object.keys(state.plan.days).length) {
-      generatePlan(ws);
+    var need = !state.plan || state.plan.weekStart !== ws || !state.plan.days;
+    if (!need) {
+      for (var i = 0; i < 7; i++) {
+        if (!state.plan.days[addDays(ws, i)]) { need = true; break; }
+      }
     }
+    if (need) generatePlan(ws);
   }
   function todayUnits(date) {
     ensurePlan(date);
@@ -515,24 +560,29 @@
   // ---------- startup ----------
   function renderStartup() {
     el.adjustPlan.disabled = !isToday(currentDate);
-    el.startupBase.innerHTML = '';
-    var tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = '底座';
-    el.startupBase.appendChild(tag);
+    var line = el.startupLine;
+    line.innerHTML = '';
+    function add(text, cls) {
+      var s = document.createElement('span');
+      if (cls) s.className = cls;
+      s.textContent = text;
+      line.appendChild(s);
+      return s;
+    }
+    add('底座', 'tag');
     state.checklist.base.forEach(function (g, i) {
-      if (i) { var sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '·'; el.startupBase.appendChild(sep); }
-      var s = document.createElement('span'); s.textContent = g.label; el.startupBase.appendChild(s);
+      if (i) add('·', 'sep');
+      add(g.label);
     });
-
-    el.startupCraft.innerHTML = '';
-    var tag2 = document.createElement('span'); tag2.className = 'tag'; tag2.textContent = '手艺';
-    el.startupCraft.appendChild(tag2);
+    add('｜', 'sep');
+    add('手艺', 'tag');
     var units = todayUnits(currentDate);
     if (!units.length) {
-      var none = document.createElement('span'); none.textContent = '未安排'; el.startupCraft.appendChild(none);
+      add('未安排');
     } else {
       units.forEach(function (u, i) {
-        if (i) { var sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '·'; el.startupCraft.appendChild(sep); }
-        var s = document.createElement('span'); s.className = 'unit'; s.textContent = u.label; el.startupCraft.appendChild(s);
+        if (i) add('·', 'sep');
+        add(u.label, 'unit');
       });
     }
   }
@@ -567,6 +617,31 @@
     s.className = cls;
     s.textContent = text;
     return s;
+  }
+  function expandableText(text, cls) {
+    var wrap = document.createElement('div');
+    wrap.className = 'ck-text-wrap';
+    var body = document.createElement('div');
+    body.className = cls;
+    body.textContent = text || '';
+    var long = String(text || '').length > 90 || (String(text || '').match(/\n/g) || []).length >= 3;
+    if (long) {
+      body.classList.add('is-clamped');
+      var btn = document.createElement('button');
+      btn.className = 'ck-expand';
+      btn.type = 'button';
+      btn.textContent = '展开';
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var clamped = body.classList.toggle('is-clamped');
+        btn.textContent = clamped ? '展开' : '收起';
+      });
+      wrap.appendChild(body);
+      wrap.appendChild(btn);
+    } else {
+      wrap.appendChild(body);
+    }
+    return wrap;
   }
   function ckChev(open) {
     var s = document.createElement('span');
@@ -606,6 +681,15 @@
     el.checkinBody.appendChild(hint);
   }
 
+  function baseHasActivity(g, ci) {
+    return (g.children || []).some(function (child) {
+      if (child.type === 'early') return !!ci.earlySleep;
+      var cnt = (ci.counters && ci.counters[child.id]) ? ci.counters[child.id].length : 0;
+      var notes = (ci.counterNotes && ci.counterNotes[child.id]) ? ci.counterNotes[child.id].length : 0;
+      return cnt > 0 || notes > 0;
+    });
+  }
+
   function renderBaseGroup(g, ci, editable, date) {
     var open = !!ui.open[g.id];
     var row = ckRow('ck-row' + (open ? ' is-open' : ''));
@@ -618,6 +702,7 @@
       saveState(); renderCheckin();
     }));
     row.appendChild(ckLabel(g.label));
+    if (baseHasActivity(g, ci)) row.appendChild(ckText('ck-dot', ''));
     row.appendChild(ckChev(open));
     row.addEventListener('click', function () { toggleOpen(g.id); });
     var wrap = document.createElement('div');
@@ -636,43 +721,88 @@
 
   function renderCounter(parent, child, ci, editable, date) {
     var events = (ci.counters[child.id] || []).slice().sort(byAt);
+    var notes = (ci.counterNotes && ci.counterNotes[child.id] ? ci.counterNotes[child.id] : []).slice().sort(byAt);
     var box = document.createElement('div');
     box.className = 'ck-counter';
     var head = document.createElement('div');
     head.className = 'ck-counter-head';
     var name = document.createElement('span'); name.className = 'ck-counter-name'; name.textContent = child.label;
-    var count = document.createElement('span'); count.className = 'ck-counter-count'; count.textContent = '今日 ' + events.length + ' 次';
+    var countText = '今日 ' + events.length + ' 次';
+    if (events.length) countText += ' · 最后 ' + hhmm(events[events.length - 1].at);
+    var count = document.createElement('span'); count.className = 'ck-counter-count'; count.textContent = countText;
     head.appendChild(name); head.appendChild(count);
     if (editable) {
+      var actions = document.createElement('span');
+      actions.className = 'ck-counter-actions';
+      var minus = document.createElement('button');
+      minus.className = 'ck-counter-btn';
+      minus.type = 'button';
+      minus.textContent = '−';
+      minus.disabled = !events.length;
+      minus.setAttribute('aria-label', '减少一次');
+      minus.addEventListener('click', function () { minusCount(child.id); });
       var plus = document.createElement('button');
-      plus.className = 'ck-plus';
+      plus.className = 'ck-counter-btn ck-counter-plus';
       plus.type = 'button';
       plus.textContent = '+';
-      plus.addEventListener('click', function () { openEventComposer('counter', child.id, child.label + ' +1'); });
-      head.appendChild(plus);
+      plus.setAttribute('aria-label', '增加一次');
+      plus.addEventListener('click', function () { addCount(child.id); });
+      var noteBtn = document.createElement('button');
+      noteBtn.className = 'ck-counter-note';
+      noteBtn.type = 'button';
+      noteBtn.textContent = '备注';
+      noteBtn.addEventListener('click', function () {
+        openNoteComposer('counterNote', child.id, null, child.label + ' · 备注');
+      });
+      actions.appendChild(minus); actions.appendChild(plus); actions.appendChild(noteBtn);
+      head.appendChild(actions);
     }
     box.appendChild(head);
-    if (events.length) {
+
+    if (notes.length) {
       var list = document.createElement('div');
-      list.className = 'ck-events';
-      events.forEach(function (e) {
+      list.className = 'ck-notes';
+      notes.forEach(function (n) {
         var row = document.createElement('div');
-        row.className = 'ck-event';
-        row.appendChild(ckText('ck-event-time', hhmm(e.at)));
-        row.appendChild(ckText('ck-event-text', e.text || ''));
+        row.className = 'ck-note';
+        row.appendChild(ckText('ck-note-time', hhmm(n.at)));
+        row.appendChild(expandableText(n.text || '', 'ck-note-text'));
         if (editable) {
+          var edit = document.createElement('button');
+          edit.className = 'ck-note-act';
+          edit.type = 'button';
+          edit.textContent = '改';
+          edit.addEventListener('click', function () {
+            openNoteComposer('counterNote', child.id, n, child.label + ' · 改备注');
+          });
           var del = document.createElement('button');
-          del.className = 'ck-event-del';
+          del.className = 'ck-note-act';
           del.type = 'button';
           del.textContent = '×';
-          del.addEventListener('click', function () { deleteEvent('counter', child.id, e.id); });
-          row.appendChild(del);
+          del.addEventListener('click', function () { deleteNote('counterNote', child.id, n.id); });
+          row.appendChild(edit); row.appendChild(del);
         }
         list.appendChild(row);
       });
       box.appendChild(list);
     }
     return box;
+  }
+
+  function addCount(itemId) {
+    if (!isToday(currentDate)) return;
+    var ci = ensureCheckin(currentDate);
+    if (!ci.counters[itemId]) ci.counters[itemId] = [];
+    ci.counters[itemId].push({ id: uid(), at: new Date().toISOString() });
+    saveState(); renderCheckin();
+  }
+  function minusCount(itemId) {
+    if (!isToday(currentDate)) return;
+    var ci = ensureCheckin(currentDate);
+    var arr = ci.counters[itemId] || [];
+    if (!arr.length) return;
+    arr.pop();
+    saveState(); renderCheckin();
   }
 
   function renderEarly(child, ci, editable, date) {
@@ -696,8 +826,35 @@
     else if (nowMinutes() <= cutoffMinutes(cutoff)) gate = cutoff + ' 前可勾';
     else gate = '已过 ' + cutoff;
     row.appendChild(ckText('ck-early-gate', gate));
+    if (editable) {
+      var set = document.createElement('button');
+      set.className = 'ck-early-set';
+      set.type = 'button';
+      set.textContent = '设置';
+      set.addEventListener('click', function (ev) { ev.stopPropagation(); openEarlyConfig(child); });
+      row.appendChild(set);
+    }
     if (allowed) row.addEventListener('click', toggle);
     return row;
+  }
+
+  function openEarlyConfig(child) {
+    if (!isToday(currentDate)) return;
+    ui.earlyChildId = child.id;
+    el.earlyCutoff.value = child.cutoff || '22:10';
+    el.earlySheet.classList.add('open');
+  }
+  function closeEarlyConfig() {
+    el.earlySheet.classList.remove('open');
+    ui.earlyChildId = null;
+  }
+  function saveEarlyConfig() {
+    if (!ui.earlyChildId) { closeEarlyConfig(); return; }
+    var node = findChecklistNode(ui.earlyChildId);
+    if (node) node.cutoff = el.earlyCutoff.value || '22:10';
+    saveState();
+    closeEarlyConfig();
+    renderCheckin();
   }
 
   function renderCurriculum(c, ci, editable, date) {
@@ -715,13 +872,29 @@
     if (open) {
       var detail = document.createElement('div');
       detail.className = 'ck-detail';
-      if (!pr.total) {
+      var hasGroups = (c.children || []).some(function (x) { return x.type === 'group'; });
+      if (!pr.total && !hasGroups) {
         var empty = document.createElement('div');
         empty.className = 'ck-empty';
-        empty.textContent = '还没有导入具体知识点。点上面的“导入清单”加进来。';
+        empty.textContent = '还没有具体知识点。点下面添加，或点“导入清单”。';
         detail.appendChild(empty);
+        appendAddButtons(detail, c);
       } else {
         renderCurriculumNode(c, detail, editable, date);
+      }
+      var rel = relatedOtherNotes(c);
+      if (rel.length) {
+        var relBox = document.createElement('div');
+        relBox.className = 'ck-related';
+        relBox.appendChild(ckText('ck-related-title', '相关笔记 ' + rel.length + ' 条（不计进度）'));
+        rel.forEach(function (e) {
+          var row = document.createElement('div');
+          row.className = 'ck-related-entry';
+          row.appendChild(ckText('ck-related-time', fullTime(e.at)));
+          row.appendChild(ckText('ck-related-text', e.text || ''));
+          relBox.appendChild(row);
+        });
+        detail.appendChild(relBox);
       }
       wrap.appendChild(detail);
     }
@@ -758,6 +931,7 @@
       }
       parent.appendChild(sub);
     });
+    appendAddButtons(parent, node);
   }
 
   function renderLeaf(leaf, editable, date) {
@@ -833,13 +1007,28 @@
         var er = document.createElement('div');
         er.className = 'ck-other-entry' + (isTodayEntry ? '' : ' is-past');
         er.appendChild(ckText('ck-other-time', isTodayEntry ? hhmm(e.at) : fullTime(e.at)));
-        er.appendChild(ckText('ck-other-text', e.text || ''));
+        if (e.category) er.appendChild(ckText('ck-other-cat', categoryLabel(e.category)));
+        er.appendChild(expandableText(e.text || '', 'ck-other-text'));
         if (editable && isTodayEntry) {
+          var cat = document.createElement('button');
+          cat.className = 'ck-event-del';
+          cat.type = 'button';
+          cat.textContent = '归类';
+          cat.addEventListener('click', function () { openClassify(e.id); });
+          var edit = document.createElement('button');
+          edit.className = 'ck-event-del';
+          edit.type = 'button';
+          edit.textContent = '改';
+          edit.addEventListener('click', function () {
+            openNoteComposer('other', '其他', e, '其他 · 改一条');
+          });
           var del = document.createElement('button');
           del.className = 'ck-event-del';
           del.type = 'button';
           del.textContent = '×';
           del.addEventListener('click', function () { deleteEvent('other', '其他', e.id); });
+          er.appendChild(cat);
+          er.appendChild(edit);
           er.appendChild(del);
         }
         list.appendChild(er);
@@ -857,12 +1046,154 @@
     return wrap;
   }
 
-  // ---------- event composer ----------
-  function openEventComposer(kind, itemId, title) {
+  function categoryLabel(id) {
+    var c = state.checklist.crafts.filter(function (x) { return x.id === id; })[0];
+    return c ? c.label : id;
+  }
+  function openClassify(otherId) {
     if (!isToday(currentDate)) return;
-    eventEditor = { kind: kind, itemId: itemId, exactAt: new Date().toISOString() };
+    var ci = ensureCheckin(currentDate);
+    var entry = (ci.other || []).filter(function (x) { return x.id === otherId; })[0];
+    if (!entry) return;
+    ui.classifyOtherId = otherId;
+    ui.classifyValue = entry.category || '';
+    el.classifyOptions.innerHTML = '';
+    var opts = [{ id: '', label: '不归类' }];
+    state.checklist.crafts.forEach(function (c) {
+      if (c.type === 'curriculum') opts.push({ id: c.id, label: c.label });
+    });
+    opts.forEach(function (o) {
+      var label = document.createElement('label');
+      label.className = 'plan-option';
+      var radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'classify';
+      radio.value = o.id;
+      radio.checked = ui.classifyValue === o.id;
+      radio.addEventListener('change', function () { ui.classifyValue = o.id; });
+      label.appendChild(radio);
+      var span = document.createElement('span');
+      span.textContent = o.label;
+      label.appendChild(span);
+      el.classifyOptions.appendChild(label);
+    });
+    el.classifySheet.classList.add('open');
+  }
+  function closeClassify() {
+    el.classifySheet.classList.remove('open');
+    ui.classifyOtherId = null;
+    ui.classifyValue = '';
+  }
+  function saveClassify() {
+    if (!ui.classifyOtherId) { closeClassify(); return; }
+    var ci = ensureCheckin(currentDate);
+    ci.other = (ci.other || []).map(function (e) {
+      if (e.id !== ui.classifyOtherId) return e;
+      var copy = Object.assign({}, e);
+      if (ui.classifyValue) copy.category = ui.classifyValue;
+      else delete copy.category;
+      return copy;
+    });
+    saveState();
+    closeClassify();
+    renderCheckin();
+  }
+  function relatedOtherNotes(node) {
+    var out = [];
+    Object.keys(state.checkins).forEach(function (date) {
+      if (date > currentDate) return;
+      var ci = state.checkins[date];
+      (ci.other || []).forEach(function (e) {
+        if (!e.category) return;
+        if (e.category === node.id || e.category.indexOf(node.id + '/') === 0) {
+          out.push({ id: e.id, at: e.at, text: e.text, date: fmtDate(new Date(e.at)) });
+        }
+      });
+    });
+    out.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
+    return out;
+  }
+
+  function findChecklistNode(id) {
+    var found = null;
+    function walk(n) {
+      if (found || !n) return;
+      if (n.id === id) { found = n; return; }
+      (n.children || []).forEach(walk);
+    }
+    state.checklist.base.forEach(walk);
+    state.checklist.crafts.forEach(walk);
+    return found;
+  }
+  function appendAddButtons(parent, node) {
+    if (!isToday(currentDate)) return;
+    var row = document.createElement('div');
+    row.className = 'ck-add-row';
+    var leafBtn = document.createElement('button');
+    leafBtn.className = 'ck-add-btn';
+    leafBtn.type = 'button';
+    leafBtn.textContent = '＋ ' + node.label + ' · 知识点';
+    leafBtn.addEventListener('click', function () { openKnowledge(node.id, 'leaf'); });
+    var groupBtn = document.createElement('button');
+    groupBtn.className = 'ck-add-btn';
+    groupBtn.type = 'button';
+    groupBtn.textContent = '＋ ' + node.label + ' · 子类';
+    groupBtn.addEventListener('click', function () { openKnowledge(node.id, 'group'); });
+    row.appendChild(leafBtn);
+    row.appendChild(groupBtn);
+    parent.appendChild(row);
+  }
+  function openKnowledge(parentId, mode) {
+    if (!isToday(currentDate)) return;
+    ui.knowledgeParent = parentId;
+    ui.knowledgeMode = mode;
+    el.knowledgeTitle.textContent = mode === 'group' ? '添加子类' : '添加知识点';
+    el.knowledgeName.value = '';
+    el.knowledgePriority.value = '';
+    el.knowledgePriorityWrap.hidden = mode !== 'group';
+    el.knowledgeSheet.classList.add('open');
+    setTimeout(function () { el.knowledgeName.focus(); }, 60);
+  }
+  function closeKnowledge() {
+    el.knowledgeSheet.classList.remove('open');
+    ui.knowledgeParent = null;
+  }
+  function saveKnowledge() {
+    if (!ui.knowledgeParent) { closeKnowledge(); return; }
+    var label = el.knowledgeName.value.trim();
+    if (!label) { el.knowledgeName.focus(); return; }
+    if (label.indexOf('/') >= 0) { toast('名称里不要带 /'); return; }
+    var parent = findChecklistNode(ui.knowledgeParent);
+    if (!parent) { toast('找不到这个分类'); return; }
+    var id = parent.id + '/' + label;
+    if (findChecklistNode(id)) { toast('这个名称已经存在'); return; }
+    var node = { id: id, label: label, type: ui.knowledgeMode === 'group' ? 'group' : 'leaf' };
+    if (ui.knowledgeMode === 'group') {
+      node.children = [];
+      node.priority = el.knowledgePriority.value || null;
+    }
+    if (!parent.children) parent.children = [];
+    parent.children.push(node);
+    ui.open[parent.id] = true;
+    saveState();
+    closeKnowledge();
+    renderCheckin();
+  }
+
+  // ---------- note composer ----------
+  function openEventComposer(kind, itemId, title) {
+    openNoteComposer(kind, itemId, null, title);
+  }
+  function openNoteComposer(kind, itemId, note, title) {
+    if (!isToday(currentDate)) return;
+    eventEditor = {
+      kind: kind,
+      itemId: itemId,
+      noteId: note ? note.id : null,
+      exactAt: note ? note.at : new Date().toISOString()
+    };
     el.eventTitle.textContent = title;
-    el.eventText.value = '';
+    el.eventText.value = note ? (note.text || '') : '';
     el.eventTime.value = localInput(eventEditor.exactAt);
     el.eventSheet.classList.add('open');
     setTimeout(function () { el.eventText.focus(); syncViewport(); }, 60);
@@ -877,18 +1208,31 @@
     if (!eventEditor) return;
     if (!isToday(currentDate)) return;
     var text = el.eventText.value.trim();
-    if (eventEditor.kind === 'other' && !text) { el.eventText.focus(); return; }
+    if (!text) { el.eventText.focus(); return; }
     var raw = el.eventTime.value;
     var at = (eventEditor.exactAt && raw === localInput(eventEditor.exactAt))
       ? eventEditor.exactAt
       : fromInput(raw || localInput(new Date().toISOString()));
     var ci = ensureCheckin(currentDate);
-    if (eventEditor.kind === 'counter') {
-      if (!ci.counters[eventEditor.itemId]) ci.counters[eventEditor.itemId] = [];
-      ci.counters[eventEditor.itemId].push({ id: uid(), at: at, text: text });
-    } else {
+    if (eventEditor.kind === 'counterNote') {
+      if (!ci.counterNotes) ci.counterNotes = {};
+      if (!ci.counterNotes[eventEditor.itemId]) ci.counterNotes[eventEditor.itemId] = [];
+      if (eventEditor.noteId) {
+        ci.counterNotes[eventEditor.itemId] = ci.counterNotes[eventEditor.itemId].map(function (n) {
+          return n.id === eventEditor.noteId ? { id: n.id, at: at, text: text } : n;
+        });
+      } else {
+        ci.counterNotes[eventEditor.itemId].push({ id: uid(), at: at, text: text });
+      }
+    } else if (eventEditor.kind === 'other') {
       if (!ci.other) ci.other = [];
-      ci.other.push({ id: uid(), at: at, text: text });
+      if (eventEditor.noteId) {
+        ci.other = ci.other.map(function (n) {
+          return n.id === eventEditor.noteId ? Object.assign({}, n, { at: at, text: text }) : n;
+        });
+      } else {
+        ci.other.push({ id: uid(), at: at, text: text });
+      }
     }
     saveState();
     closeEventComposer();
@@ -897,61 +1241,89 @@
   function deleteEvent(kind, itemId, eventId) {
     if (!isToday(currentDate)) return;
     var ci = ensureCheckin(currentDate);
-    if (kind === 'counter') {
-      ci.counters[itemId] = (ci.counters[itemId] || []).filter(function (e) { return e.id !== eventId; });
+    if (kind === 'counterNote') {
+      if (!ci.counterNotes) ci.counterNotes = {};
+      ci.counterNotes[itemId] = (ci.counterNotes[itemId] || []).filter(function (e) { return e.id !== eventId; });
     } else {
       ci.other = (ci.other || []).filter(function (e) { return e.id !== eventId; });
     }
     saveState();
     renderCheckin();
   }
+  function deleteNote(kind, itemId, noteId) {
+    deleteEvent(kind, itemId, noteId);
+  }
 
   // ---------- plan adjust ----------
   function openPlanSheet() {
-    if (!isToday(currentDate)) return;
     ensurePlan(currentDate);
     var units = planUnits();
-    var selected = todayUnits(currentDate).map(function (u) { return u.id; });
-    ui.planSelection = new Set(selected);
+    var ws = weekStart(currentDate);
+    var today = fmtDate(new Date());
     el.planOptions.innerHTML = '';
-    units.forEach(function (u) {
-      var label = document.createElement('label');
-      label.className = 'plan-option';
-      var cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.value = u.id;
-      cb.checked = ui.planSelection.has(u.id);
-      cb.addEventListener('change', function () {
-        if (cb.checked) {
-          if (ui.planSelection.size >= 3) { cb.checked = false; return; }
-          ui.planSelection.add(u.id);
-        } else {
-          ui.planSelection.delete(u.id);
+    ui.planEditors = [];
+    var title = el.planSheet.querySelector('.sheet-title');
+    if (title) title.textContent = '本周启动项（今天和未来可改）';
+    for (var i = 0; i < 7; i++) {
+      var date = addDays(ws, i);
+      var row = document.createElement('div');
+      row.className = 'plan-day';
+      var head = document.createElement('div');
+      head.className = 'plan-day-head';
+      head.textContent = weekLabel(date) + (date === today ? ' · 今天' : '');
+      row.appendChild(head);
+      var selected = todayUnits(date).map(function (u) { return u.id; });
+      if (date < today) {
+        var ro = document.createElement('div');
+        ro.className = 'plan-day-ro';
+        ro.textContent = selected.length ? selected.map(function (id) {
+          var u = units.filter(function (x) { return x.id === id; })[0];
+          return u ? u.label : id;
+        }).join(' · ') : '未安排';
+        row.appendChild(ro);
+      } else {
+        var wrap = document.createElement('div');
+        wrap.className = 'plan-day-selects';
+        var selects = [];
+        for (var k = 0; k < 3; k++) {
+          var sel = document.createElement('select');
+          sel.className = 'plan-select';
+          var blank = document.createElement('option');
+          blank.value = '';
+          blank.textContent = '未选';
+          sel.appendChild(blank);
+          units.forEach(function (u) {
+            var opt = document.createElement('option');
+            opt.value = u.id;
+            opt.textContent = u.label;
+            sel.appendChild(opt);
+          });
+          sel.value = selected[k] || '';
+          wrap.appendChild(sel);
+          selects.push(sel);
         }
-      });
-      label.appendChild(cb);
-      var span = document.createElement('span');
-      span.textContent = u.label;
-      label.appendChild(span);
-      var pri = document.createElement('span');
-      pri.className = 'pri';
-      pri.textContent = u.priority || '';
-      label.appendChild(pri);
-      el.planOptions.appendChild(label);
-    });
+        row.appendChild(wrap);
+        ui.planEditors.push({ date: date, selects: selects });
+      }
+      el.planOptions.appendChild(row);
+    }
     el.planSheet.classList.add('open');
   }
   function closePlanSheet() {
     el.planSheet.classList.remove('open');
-    ui.planSelection = null;
+    ui.planEditors = null;
   }
   function savePlan() {
-    if (!isToday(currentDate)) return;
-    if (!ui.planSelection || ui.planSelection.size !== 3) {
-      toast('请选满 3 个');
-      return;
+    if (!ui.planEditors) { closePlanSheet(); return; }
+    var overrides = {};
+    for (var i = 0; i < ui.planEditors.length; i++) {
+      var item = ui.planEditors[i];
+      var vals = item.selects.map(function (s) { return s.value; });
+      if (vals.some(function (v) { return !v; })) { toast('每一天要选满 3 个'); return; }
+      if (new Set(vals).size !== 3) { toast('同一天不能重复选同一个'); return; }
+      overrides[item.date] = vals;
     }
-    state.plan.overrides[currentDate] = Array.from(ui.planSelection);
+    Object.keys(overrides).forEach(function (d) { state.plan.overrides[d] = overrides[d]; });
     saveState();
     closePlanSheet();
     renderStartup();
@@ -1002,16 +1374,16 @@
       el.stream.appendChild(empty);
       return;
     }
-    threadsSorted(day).forEach(function (t) {
+    day.threads.forEach(function (t) {
       var c = PALETTE[t.color] || PALETTE[0];
       var card = document.createElement('section');
       card.className = 'thread';
       card.style.setProperty('--c', c);
       card.style.setProperty('--cA', rgba(c, 0.05));
       card.style.setProperty('--cB', rgba(c, 0.18));
-      entriesSorted(t).forEach(function (e, i) {
+      t.entries.forEach(function (e, i) {
         card.appendChild(renderEntry(t, e, i));
-        (e.supplements || []).slice().sort(byAt).forEach(function (s) {
+        (e.supplements || []).forEach(function (s) {
           card.appendChild(renderSupplement(t, s));
         });
       });
@@ -1405,15 +1777,17 @@
 
   // ---------- export ----------
   function csvEsc(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
-  function buildCSV() {
+  function buildCSV(dates) {
     var rows = [['条目日期', '事序号', '事标题', '层级', '父条目时间', '补充日期', '时间', '文本', '图片']];
-    Object.keys(state.days).sort().forEach(function (date) {
+    dates = dates || Object.keys(state.days).sort();
+    dates.forEach(function (date) {
       var day = state.days[date];
-      threadsSorted(day).forEach(function (t, ti) {
+      if (!day) return;
+      day.threads.forEach(function (t, ti) {
         var title = threadLabel(t);
-        entriesSorted(t).forEach(function (e) {
+        t.entries.forEach(function (e) {
           rows.push([date, '事' + (ti + 1), title, '条目', '', '', fullTime(e.at), e.text || '', (e.photos || []).map(photoName).join(';')]);
-          (e.supplements || []).slice().sort(byAt).forEach(function (s) {
+          (e.supplements || []).forEach(function (s) {
             rows.push([date, '事' + (ti + 1), title, '补充', fullTime(e.at), fmtDate(new Date(s.at)), fullTime(s.at), s.text || '', (s.photos || []).map(photoName).join(';')]);
           });
         });
@@ -1422,10 +1796,12 @@
     return '\ufeff' + rows.map(function (r) { return r.map(csvEsc).join(','); }).join('\r\n');
   }
 
-  function buildCheckinCSV() {
+  function buildCheckinCSV(dates, range) {
     var rows = [['日期', '类别', '条目', '类型', '时间', '文本', '状态']];
-    Object.keys(state.checkins).sort().forEach(function (date) {
+    dates = dates || Object.keys(state.checkins).sort();
+    dates.forEach(function (date) {
       var ci = state.checkins[date];
+      if (!hasCheckinActivity(ci)) return;
       state.checklist.base.forEach(function (g) {
         rows.push([date, '底座', g.label, '勾选', '', '', ci.base[g.id] ? '已勾' : '未勾']);
         (g.children || []).forEach(function (c) {
@@ -1433,7 +1809,10 @@
             rows.push([date, '底座', g.label + '/' + c.label, '早睡', ci.earlySleep ? fullTime(ci.earlySleep.at) : '', '', ci.earlySleep ? '已勾' : '未勾']);
           } else {
             (ci.counters[c.id] || []).forEach(function (e) {
-              rows.push([date, '计数', g.label + '/' + c.label, '计数', fullTime(e.at), e.text || '', '1']);
+              rows.push([date, '计数', g.label + '/' + c.label, '计数', fullTime(e.at), '', '1']);
+            });
+            ((ci.counterNotes && ci.counterNotes[c.id]) || []).forEach(function (n) {
+              rows.push([date, '计数', g.label + '/' + c.label, '备注', fullTime(n.at), n.text || '', '']);
             });
           }
         });
@@ -1449,13 +1828,38 @@
       });
     });
     Object.keys(state.progress).sort().forEach(function (leafId) {
-      rows.push([state.progress[leafId], '知识点', leafId, '通过', state.progress[leafId], '', '已通过']);
+      var pdate = state.progress[leafId];
+      if (range && (pdate < range.start || pdate > range.end)) return;
+      rows.push([pdate, '知识点', leafId, '通过', pdate, '', '已通过']);
     });
     return '\ufeff' + rows.map(function (r) { return r.map(csvEsc).join(','); }).join('\r\n');
   }
 
-  function buildJSON() {
-    return JSON.stringify({ app: 'NewCure', exportedAt: new Date().toISOString(), state: state }, null, 2);
+  function buildJSON(dates, range, full) {
+    var days = {};
+    var checkins = {};
+    (dates || []).forEach(function (d) {
+      if (state.days[d]) days[d] = state.days[d];
+      if (state.checkins[d] && hasCheckinActivity(state.checkins[d])) checkins[d] = state.checkins[d];
+    });
+    var snapshot = {
+      version: state.version,
+      goal: state.goal,
+      season: state.season,
+      days: days,
+      checklist: state.checklist,
+      checkins: checkins,
+      progress: state.progress,
+      plan: state.plan,
+      lastExport: state.lastExport,
+      exportMeta: {
+        full: !!full,
+        start: range ? range.start : null,
+        end: range ? range.end : null,
+        exportedAt: new Date().toISOString()
+      }
+    };
+    return JSON.stringify({ app: 'NewCure', exportedAt: new Date().toISOString(), state: snapshot }, null, 2);
   }
   function readingPhotos(ids) {
     if (!ids || !ids.length) return '';
@@ -1463,7 +1867,35 @@
       return '<img src="' + photoName(id) + '" alt="" loading="lazy">';
     }).join('') + '</div>';
   }
-  function buildReadingHTML() {
+  function checkinSummaryHTML(date) {
+    var ci = state.checkins[date];
+    if (!hasCheckinActivity(ci)) return '';
+    var parts = [];
+    state.checklist.base.forEach(function (g) {
+      if (ci.base[g.id]) parts.push('底座·' + g.label);
+      (g.children || []).forEach(function (c) {
+        if (c.type === 'early' && ci.earlySleep) parts.push('早睡 ' + hhmm(ci.earlySleep.at));
+        if (c.type === 'counter') {
+          var n = (ci.counters[c.id] || []).length;
+          if (n) parts.push(g.label + '·' + c.label + ' ' + n + ' 次');
+          var notes = (ci.counterNotes && ci.counterNotes[c.id] || []).length;
+          if (notes) parts.push(g.label + '·' + c.label + ' 备注 ' + notes + ' 条');
+        }
+      });
+    });
+    state.checklist.crafts.forEach(function (c) {
+      if (c.type === 'accumulation' && ci.accumulated[c.id]) parts.push(c.label + ' 已勾');
+      if (c.type === 'record') {
+        var n = (ci.other || []).length;
+        if (n) parts.push('其他 ' + n + ' 条');
+      }
+    });
+    if (!parts.length) return '';
+    return '<div class="checkin"><b>打卡</b> ' + escapeHtml(parts.join(' · ')) + '</div>';
+  }
+
+  function buildReadingHTML(dates) {
+    dates = dates || Array.from(new Set(Object.keys(state.days).concat(Object.keys(state.checkins)))).sort();
     var css = 'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;max-width:760px;margin:0 auto;padding:24px 16px;background:#f6f4ef;color:#22211e;line-height:1.7}' +
       'h1{font-size:20px;margin:0 0 4px}h2{font-size:14px;color:#8d877c;margin:30px 0 8px;font-weight:600}' +
       '.goal{background:#fff;border-radius:12px;padding:12px 14px;white-space:pre-wrap;font-size:14px}' +
@@ -1471,38 +1903,47 @@
       '.entry,.supp{padding:7px 0;border-bottom:1px solid #eee}.entry:last-child,.supp:last-child{border-bottom:none}' +
       '.supp{margin-left:18px;border-left:2px dashed #ddd;padding-left:10px}' +
       '.time{font-size:11px;color:#8d877c;margin-bottom:2px}.text{white-space:pre-wrap;font-size:15px}' +
+      '.checkin{background:#eef4ef;border-radius:10px;padding:8px 11px;font-size:12px;color:#3d5a4f;margin:8px 0}' +
       '.photos img{width:90px;height:90px;object-fit:cover;border-radius:8px;margin:6px 6px 0 0}';
     var out = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width, initial-scale=1">' +
       '<title>NewCure 记录</title><style>' + css + '</style></head><body>' +
       '<h1>NewCure 记录</h1>' +
       '<div class="goal">' + escapeHtml(state.goal).replace(/\n/g, '<br>') + '</div>';
-    Object.keys(state.days).sort().forEach(function (date) {
-      out += '<h2>' + escapeHtml(date) + '</h2>';
+    dates.forEach(function (date) {
       var day = state.days[date];
-      threadsSorted(day).forEach(function (t) {
-        var c = PALETTE[t.color] || PALETTE[0];
-        out += '<section class="thread" style="border-left-color:' + c + '">';
-        entriesSorted(t).forEach(function (e) {
-          out += '<div class="entry"><div class="time">' + escapeHtml(fullTime(e.at)) + '</div>' +
-            '<div class="text">' + escapeHtml(e.text || '').replace(/\n/g, '<br>') + '</div>' +
-            readingPhotos(e.photos) + '</div>';
-          (e.supplements || []).slice().sort(byAt).forEach(function (s) {
-            out += '<div class="supp"><div class="time">' + escapeHtml(fullTime(s.at)) + '</div>' +
-              '<div class="text">' + escapeHtml(s.text || '').replace(/\n/g, '<br>') + '</div>' +
-              readingPhotos(s.photos) + '</div>';
+      var summary = checkinSummaryHTML(date);
+      if (!day && !summary) return;
+      out += '<h2>' + escapeHtml(date) + '</h2>';
+      if (day) {
+        day.threads.forEach(function (t) {
+          var c = PALETTE[t.color] || PALETTE[0];
+          out += '<section class="thread" style="border-left-color:' + c + '">';
+          t.entries.forEach(function (e) {
+            out += '<div class="entry"><div class="time">' + escapeHtml(fullTime(e.at)) + '</div>' +
+              '<div class="text">' + escapeHtml(e.text || '').replace(/\n/g, '<br>') + '</div>' +
+              readingPhotos(e.photos) + '</div>';
+            (e.supplements || []).forEach(function (s) {
+              out += '<div class="supp"><div class="time">' + escapeHtml(fullTime(s.at)) + '</div>' +
+                '<div class="text">' + escapeHtml(s.text || '').replace(/\n/g, '<br>') + '</div>' +
+                readingPhotos(s.photos) + '</div>';
+            });
           });
+          out += '</section>';
         });
-        out += '</section>';
-      });
+      }
+      if (summary) out += summary;
     });
     return out + '</body></html>';
   }
 
-  function collectPhotoIds() {
+  function collectPhotoIds(dates) {
     var set = new Set();
-    Object.keys(state.days).forEach(function (date) {
-      state.days[date].threads.forEach(function (t) {
+    dates = dates || Object.keys(state.days);
+    dates.forEach(function (date) {
+      var day = state.days[date];
+      if (!day) return;
+      day.threads.forEach(function (t) {
         t.entries.forEach(function (e) {
           (e.photos || []).forEach(function (id) { set.add(id); });
           (e.supplements || []).forEach(function (s) {
@@ -1567,14 +2008,19 @@
     return new Blob(chunks.concat(central, [end]), { type: 'application/zip' });
   }
 
-  async function buildZip() {
+  async function buildZip(dates, range, full) {
+    dates = dates || Object.keys(state.days).sort();
+    var checkinDates = Object.keys(state.checkins).filter(function (d) {
+      return !range || (d >= range.start && d <= range.end);
+    }).sort();
+    var allDates = Array.from(new Set(dates.concat(checkinDates))).sort();
     var files = [];
-    files.push({ name: 'data.csv', data: new TextEncoder().encode(buildCSV()) });
-    files.push({ name: 'checkin.csv', data: new TextEncoder().encode(buildCheckinCSV()) });
+    files.push({ name: 'data.csv', data: new TextEncoder().encode(buildCSV(dates)) });
+    files.push({ name: 'checkin.csv', data: new TextEncoder().encode(buildCheckinCSV(checkinDates, range)) });
     files.push({ name: 'checklist.md', data: new TextEncoder().encode(buildChecklistMarkdown()) });
-    files.push({ name: 'data.json', data: new TextEncoder().encode(buildJSON()) });
-    files.push({ name: 'index.html', data: new TextEncoder().encode(buildReadingHTML()) });
-    var ids = collectPhotoIds();
+    files.push({ name: 'data.json', data: new TextEncoder().encode(buildJSON(allDates, range, full)) });
+    files.push({ name: 'index.html', data: new TextEncoder().encode(buildReadingHTML(allDates)) });
+    var ids = collectPhotoIds(dates);
     for (var i = 0; i < ids.length; i++) {
       if (!db) break;
       var rec = await idbGet('photos', ids[i]).catch(function () { return null; });
@@ -1594,19 +2040,38 @@
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
   }
-  async function exportZip() {
+  async function exportZip(full) {
     try {
-      var zip = await buildZip();
-      var filename = 'NewCure_' + fmtDate(new Date()) + '.zip';
+      var dates, range, filename;
+      var today = fmtDate(new Date());
+      if (full) {
+        dates = Object.keys(state.days).sort();
+        range = null;
+        filename = 'NewCure_full_' + today + '.zip';
+      } else {
+        var start = el.exportStart.value || today;
+        var end = el.exportEnd.value || today;
+        if (start > end) { toast('开始日期不能晚于结束日期'); return; }
+        range = { start: start, end: end };
+        dates = Object.keys(state.days).filter(function (d) { return d >= start && d <= end; }).sort();
+        var checkinDates = Object.keys(state.checkins).filter(function (d) { return d >= start && d <= end; });
+        if (!dates.length && !checkinDates.length) { toast('这个范围没有记录'); return; }
+        filename = 'NewCure_' + start + '_' + end + '.zip';
+      }
+      var zip = await buildZip(dates, range, full);
       var file = null;
       try { file = new File([zip], filename, { type: 'application/zip' }); } catch (e) { file = null; }
-      state.lastExport = new Date().toISOString();
-      saveState();
+      var markExport = function () {
+        state.lastExport = new Date().toISOString();
+        saveState();
+        el.exportLast.textContent = '上次导出：' + fullTime(state.lastExport);
+      };
       var canShare = false;
       try { canShare = !!(file && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) { canShare = false; }
       if (canShare && navigator.share && file) {
         try {
           await navigator.share({ files: [file], title: 'NewCure 记录' });
+          markExport();
           toast('已打开分享');
           closeExport();
           return;
@@ -1615,6 +2080,7 @@
         }
       }
       downloadBlob(zip, filename);
+      markExport();
       toast('已下载 ZIP');
       closeExport();
     } catch (e) {
@@ -1631,6 +2097,15 @@
   // ---------- export sheet ----------
   function openExport() {
     el.exportLast.textContent = state.lastExport ? ('上次导出：' + fullTime(state.lastExport)) : '还没有导出过';
+    var today = fmtDate(new Date());
+    var start = state.lastExport ? fmtDate(new Date(state.lastExport)) : '';
+    if (!start) {
+      var keys = Object.keys(state.days).sort();
+      start = keys[0] || (state.season && state.season.start) || today;
+    }
+    if (start > today) start = today;
+    el.exportStart.value = start;
+    el.exportEnd.value = today;
     el.exportSheet.classList.add('open');
   }
   function closeExport() { el.exportSheet.classList.remove('open'); }
@@ -1739,7 +2214,7 @@
   var el = {
     goalSeason: $('goalSeason'), goalText: $('goalText'), seasonRange: $('seasonRange'),
     dayLabel: $('dayLabel'), stream: $('stream'), storageWarn: $('storageWarn'),
-    startupBase: $('startupBase'), startupCraft: $('startupCraft'), adjustPlan: $('adjustPlan'),
+    startupLine: $('startupLine'), adjustPlan: $('adjustPlan'),
     checkinCount: $('checkinCount'), checkinBody: $('checkinBody'), checkinToggle: $('checkinToggle'),
     pastNote: $('pastNote'), checklistInput: $('checklistInput'),
     sheet: $('sheet'), sheetTitle: $('sheetTitle'), parentQuote: $('parentQuote'),
@@ -1749,7 +2224,12 @@
     eventSheet: $('eventSheet'), eventTitle: $('eventTitle'), eventText: $('eventText'),
     eventTime: $('eventTime'), eventSave: $('eventSave'), eventCancel: $('eventCancel'),
     planSheet: $('planSheet'), planOptions: $('planOptions'), planSave: $('planSave'), planCancel: $('planCancel'),
-    exportSheet: $('exportSheet'), exportLast: $('exportLast'),
+    classifySheet: $('classifySheet'), classifyOptions: $('classifyOptions'), classifySave: $('classifySave'), classifyCancel: $('classifyCancel'),
+    knowledgeSheet: $('knowledgeSheet'), knowledgeTitle: $('knowledgeTitle'), knowledgeName: $('knowledgeName'),
+    knowledgePriorityWrap: $('knowledgePriorityWrap'), knowledgePriority: $('knowledgePriority'),
+    knowledgeSave: $('knowledgeSave'), knowledgeCancel: $('knowledgeCancel'),
+    earlySheet: $('earlySheet'), earlyCutoff: $('earlyCutoff'), earlySave: $('earlySave'), earlyCancel: $('earlyCancel'),
+    exportSheet: $('exportSheet'), exportLast: $('exportLast'), exportStart: $('exportStart'), exportEnd: $('exportEnd'), exportFull: $('exportFull'),
     importInput: $('importInput'),
     installLink: $('installLink'), installSheet: $('installSheet'), installClose: $('installClose'),
     viewer: $('viewer'), viewerImg: $('viewerImg'), installBtn: $('installBtn')
@@ -1781,8 +2261,15 @@
     el.eventCancel.addEventListener('click', closeEventComposer);
     el.planSave.addEventListener('click', savePlan);
     el.planCancel.addEventListener('click', closePlanSheet);
+    el.classifySave.addEventListener('click', saveClassify);
+    el.classifyCancel.addEventListener('click', closeClassify);
+    el.knowledgeSave.addEventListener('click', saveKnowledge);
+    el.knowledgeCancel.addEventListener('click', closeKnowledge);
+    el.earlySave.addEventListener('click', saveEarlyConfig);
+    el.earlyCancel.addEventListener('click', closeEarlyConfig);
     $('exportClose').addEventListener('click', closeExport);
-    $('exportShare').addEventListener('click', exportZip);
+    $('exportShare').addEventListener('click', function () { exportZip(false); });
+    el.exportFull.addEventListener('click', function () { exportZip(true); });
     $('exportChecklist').addEventListener('click', exportChecklistMarkdown);
     el.installLink.addEventListener('click', function () { el.installSheet.classList.add('open'); });
     el.installClose.addEventListener('click', function () { el.installSheet.classList.remove('open'); });
@@ -1796,6 +2283,9 @@
     el.goalSheet.addEventListener('click', function (ev) { if (ev.target === el.goalSheet) closeGoal(); });
     el.eventSheet.addEventListener('click', function (ev) { if (ev.target === el.eventSheet) closeEventComposer(); });
     el.planSheet.addEventListener('click', function (ev) { if (ev.target === el.planSheet) closePlanSheet(); });
+    el.classifySheet.addEventListener('click', function (ev) { if (ev.target === el.classifySheet) closeClassify(); });
+    el.knowledgeSheet.addEventListener('click', function (ev) { if (ev.target === el.knowledgeSheet) closeKnowledge(); });
+    el.earlySheet.addEventListener('click', function (ev) { if (ev.target === el.earlySheet) closeEarlyConfig(); });
     el.exportSheet.addEventListener('click', function (ev) { if (ev.target === el.exportSheet) closeExport(); });
     el.installSheet.addEventListener('click', function (ev) { if (ev.target === el.installSheet) el.installSheet.classList.remove('open'); });
     window.addEventListener('pagehide', function () {
@@ -1816,6 +2306,7 @@
     state = await loadState();
     if (DEMO) {
       ui.open = { '健康': true, '专业': true, '专业/数学': true, '其他': true };
+      ui.checkinOpen = true;
     }
     render();
     setupInstall();

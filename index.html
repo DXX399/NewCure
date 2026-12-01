@@ -50,6 +50,15 @@
   <div class="startup-line" id="startupLine"></div>
 </section>
 
+<section class="todo-card" id="todoCard">
+  <div class="todo-head">
+    <span class="todo-title">待办</span>
+    <span class="todo-summary" id="todoSummary"></span>
+    <button class="todo-open" id="todoOpen">全部</button>
+  </div>
+  <div class="todo-preview" id="todoPreview"></div>
+</section>
+
 <section class="checkin" id="checkinBox">
   <div class="ck-head">
     <div class="ck-head-left">
@@ -222,12 +231,38 @@
   </div>
 </div>
 
+<!-- 待办 -->
+<div class="sheet" id="todoSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title">待办</div>
+    <div class="todo-ranges">
+      <button class="todo-range-btn is-active" data-range="today" id="todoRangeToday">今天</button>
+      <button class="todo-range-btn" data-range="week" id="todoRangeWeek">本周</button>
+      <button class="todo-range-btn" data-range="all" id="todoRangeAll">全部</button>
+    </div>
+    <div class="todo-form">
+      <input type="text" id="todoText" placeholder="要做什么？">
+      <div class="todo-form-row">
+        <input type="date" id="todoDate">
+        <input type="time" id="todoTime">
+        <button class="todo-add" id="todoSave">添加</button>
+        <button class="todo-cancel-edit" id="todoCancelEdit" hidden>取消</button>
+      </div>
+    </div>
+    <div class="todo-list" id="todoList"></div>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button class="primary" id="todoClose">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- 导出 -->
 <div class="sheet" id="exportSheet">
   <div class="sheet-inner">
     <div class="sheet-title">导出</div>
     <div class="export-last" id="exportLast"></div>
-    <p class="hint">会打成一个 ZIP：<code>data.csv</code> + <code>checkin.csv</code> + <code>checklist.md</code> + <code>images/</code> + 可阅读的 <code>index.html</code>。手机上可以直接分享到微信/QQ；不支持分享时会下载。</p>
+    <p class="hint">会打成一个 ZIP：<code>data.csv</code> + <code>checkin.csv</code> + <code>todos.csv</code> + <code>checklist.md</code> + <code>images/</code> + 可阅读的 <code>index.html</code>。手机上可以直接分享到微信/QQ；不支持分享时会下载。</p>
 
     <div class="export-range">
       <div class="import-title">导出范围</div>

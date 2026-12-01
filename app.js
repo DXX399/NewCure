@@ -16,7 +16,7 @@
   var deferredPrompt = null;
   var saveTimer = null;
   var photoCache = new Map();
-  var ui = { open: {}, checkinOpen: false, planEditors: null, classifyOtherId: null, classifyValue: '', knowledgeParent: null, knowledgeMode: 'leaf', earlyChildId: null };
+  var ui = { open: {}, checkinOpen: false, planEditors: null, classifyOtherId: null, classifyValue: '', knowledgeParent: null, knowledgeMode: 'leaf', earlyChildId: null, todoRange: 'today', todoEditingId: null, todoShowCompleted: false };
 
   // ---------- utils ----------
   function $(id) { return document.getElementById(id); }
@@ -133,6 +133,7 @@
       checkins: {},
       progress: {},
       plan: { weekStart: null, days: {}, overrides: {} },
+      todos: [],
       lastExport: null
     };
   }
@@ -149,6 +150,7 @@
     if (!s.progress) s.progress = {};
     if (!s.plan) s.plan = { weekStart: null, days: {}, overrides: {} };
     if (!s.plan.overrides) s.plan.overrides = {};
+    if (!s.todos) s.todos = [];
     var oldVersion = Number(s.version || 0);
     if (oldVersion < 4) {
       Object.keys(s.checkins).forEach(function (date) {
@@ -587,6 +589,225 @@
     }
   }
 
+  // ---------- todos ----------
+  function todoToday() { return fmtDate(new Date()); }
+  function todoDateLabel(date) {
+    var today = todoToday();
+    if (date === today) return '今天';
+    if (date === addDays(today, -1)) return '昨天';
+    if (date === addDays(today, 1)) return '明天';
+    return weekLabel(date);
+  }
+  function todoSort(a, b) {
+    if (a.date !== b.date) return String(a.date).localeCompare(String(b.date));
+    var at = a.time || '99:99';
+    var bt = b.time || '99:99';
+    if (at !== bt) return String(at).localeCompare(String(bt));
+    return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  }
+  function isTodoOverdue(t) { return !t.done && t.date < todoToday(); }
+  function todoRangeTasks(range) {
+    var today = todoToday();
+    var ws = weekStart(today);
+    var we = addDays(ws, 6);
+    return (state.todos || []).filter(function (t) {
+      if (range === 'today') return t.date === today;
+      if (range === 'week') return t.date >= ws && t.date <= we;
+      return true;
+    }).sort(todoSort);
+  }
+  function todoUnfinishedToday() {
+    return (state.todos || []).filter(function (t) { return t.date === todoToday() && !t.done; }).sort(todoSort);
+  }
+  function todoOverdue() {
+    return (state.todos || []).filter(isTodoOverdue).sort(todoSort);
+  }
+  function renderTodoCard() {
+    var today = todoToday();
+    var todayAll = (state.todos || []).filter(function (t) { return t.date === today; });
+    var unfinished = todayAll.filter(function (t) { return !t.done; });
+    var overdue = todoOverdue();
+    var summary = '今天 ' + todayAll.length + ' 件';
+    if (unfinished.length) summary += ' · 未完成 ' + unfinished.length;
+    if (overdue.length) summary += ' · 逾期 ' + overdue.length;
+    el.todoSummary.textContent = summary;
+    el.todoPreview.innerHTML = '';
+    var preview = unfinished.slice(0, 2);
+    if (!preview.length) preview = overdue.slice(0, 2);
+    if (!preview.length) {
+      var empty = document.createElement('div');
+      empty.className = 'todo-empty';
+      empty.textContent = '今天没有未完成的待办。点“全部”加一条。';
+      el.todoPreview.appendChild(empty);
+      return;
+    }
+    preview.forEach(function (t) {
+      var row = document.createElement('div');
+      row.className = 'todo-preview-row' + (isTodoOverdue(t) ? ' todo-overdue' : '');
+      row.appendChild(ckText('tdot', ''));
+      row.appendChild(ckText('ttext', t.text || ''));
+      var meta = [];
+      if (t.time) meta.push(t.time);
+      if (isTodoOverdue(t)) meta.push('逾期');
+      if (meta.length) row.appendChild(ckText('tmeta', meta.join(' · ')));
+      el.todoPreview.appendChild(row);
+    });
+  }
+  function openTodoSheet() {
+    ui.todoRange = 'today';
+    ui.todoEditingId = null;
+    ui.todoShowCompleted = false;
+    el.todoText.value = '';
+    el.todoDate.value = todoToday();
+    el.todoTime.value = '';
+    el.todoSave.textContent = '添加';
+    el.todoCancelEdit.hidden = true;
+    renderTodoSheet();
+    el.todoSheet.classList.add('open');
+    setTimeout(function () { el.todoText.focus(); }, 60);
+  }
+  function closeTodoSheet() {
+    el.todoSheet.classList.remove('open');
+    ui.todoEditingId = null;
+  }
+  function setTodoRange(range) {
+    ui.todoRange = range;
+    renderTodoSheet();
+  }
+  function todoTaskRow(t) {
+    var row = document.createElement('div');
+    row.className = 'todo-item' + (t.done ? ' is-done' : '');
+    var box = document.createElement('button');
+    box.className = 'tbox';
+    box.type = 'button';
+    box.textContent = t.done ? '✓' : '';
+    box.addEventListener('click', function () { toggleTodo(t.id); });
+    row.appendChild(box);
+    var body = document.createElement('div');
+    body.className = 'tbody';
+    body.appendChild(ckText('ttext', t.text || ''));
+    var meta = document.createElement('div');
+    meta.className = 'tmeta';
+    var bits = [todoDateLabel(t.date)];
+    if (t.time) bits.push(t.time);
+    if (isTodoOverdue(t)) bits.push('逾期');
+    meta.textContent = bits.join(' · ');
+    body.appendChild(meta);
+    row.appendChild(body);
+    var actions = document.createElement('div');
+    actions.className = 'tactions';
+    var edit = document.createElement('button');
+    edit.type = 'button';
+    edit.textContent = '改';
+    edit.addEventListener('click', function () { startTodoEdit(t.id); });
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '×';
+    del.addEventListener('click', function () { deleteTodo(t.id); });
+    actions.appendChild(edit);
+    actions.appendChild(del);
+    row.appendChild(actions);
+    return row;
+  }
+  function renderTodoSheet() {
+    ['today', 'week', 'all'].forEach(function (r) {
+      var btn = $('todoRange' + r.charAt(0).toUpperCase() + r.slice(1));
+      if (btn) btn.classList.toggle('is-active', ui.todoRange === r);
+    });
+    el.todoList.innerHTML = '';
+    var range = ui.todoRange || 'today';
+    var tasks = todoRangeTasks(range);
+    var overdue = range === 'today' ? todoOverdue() : [];
+    var open = tasks.filter(function (t) { return !t.done; });
+    var done = tasks.filter(function (t) { return t.done; });
+    function section(title, list, cls) {
+      if (!list.length) return;
+      var box = document.createElement('div');
+      box.className = 'todo-section';
+      if (title) box.appendChild(ckText('todo-section-title', title));
+      list.forEach(function (t) { box.appendChild(todoTaskRow(t)); });
+      el.todoList.appendChild(box);
+    }
+    if (overdue.length) section('逾期', overdue);
+    if (range === 'today') {
+      var todayList = open.filter(function (t) { return t.date === todoToday(); });
+      section('今天', todayList);
+    } else {
+      section('', open);
+    }
+    if (!overdue.length && !open.length) {
+      var empty = document.createElement('div');
+      empty.className = 'todo-empty';
+      empty.textContent = '这个范围没有待办。';
+      el.todoList.appendChild(empty);
+    }
+    if (done.length) {
+      var toggle = document.createElement('button');
+      toggle.className = 'todo-done-toggle';
+      toggle.type = 'button';
+      toggle.textContent = (ui.todoShowCompleted ? '收起已完成' : '已完成 ' + done.length + ' 件') + (ui.todoShowCompleted ? '' : ' · 展开');
+      toggle.addEventListener('click', function () {
+        ui.todoShowCompleted = !ui.todoShowCompleted;
+        renderTodoSheet();
+      });
+      el.todoList.appendChild(toggle);
+      if (ui.todoShowCompleted) section('已完成', done);
+    }
+  }
+  function saveTodo() {
+    var text = el.todoText.value.trim();
+    if (!text) { el.todoText.focus(); return; }
+    var date = el.todoDate.value || todoToday();
+    var time = el.todoTime.value || '';
+    if (ui.todoEditingId) {
+      var t = (state.todos || []).filter(function (x) { return x.id === ui.todoEditingId; })[0];
+      if (t) { t.text = text; t.date = date; t.time = time; }
+    } else {
+      if (!state.todos) state.todos = [];
+      state.todos.push({ id: uid(), text: text, date: date, time: time, done: false, createdAt: new Date().toISOString() });
+    }
+    cancelTodoEdit();
+    saveState();
+    renderTodoCard();
+    renderTodoSheet();
+  }
+  function startTodoEdit(id) {
+    var t = (state.todos || []).filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    ui.todoEditingId = id;
+    el.todoText.value = t.text || '';
+    el.todoDate.value = t.date;
+    el.todoTime.value = t.time || '';
+    el.todoSave.textContent = '保存';
+    el.todoCancelEdit.hidden = false;
+    el.todoText.focus();
+  }
+  function cancelTodoEdit() {
+    ui.todoEditingId = null;
+    el.todoText.value = '';
+    el.todoDate.value = todoToday();
+    el.todoTime.value = '';
+    el.todoSave.textContent = '添加';
+    el.todoCancelEdit.hidden = true;
+  }
+  function toggleTodo(id) {
+    var t = (state.todos || []).filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    t.done = !t.done;
+    t.doneAt = t.done ? new Date().toISOString() : null;
+    saveState();
+    renderTodoCard();
+    renderTodoSheet();
+  }
+  function deleteTodo(id) {
+    if (!confirm('删除这条待办？')) return;
+    state.todos = (state.todos || []).filter(function (x) { return x.id !== id; });
+    if (ui.todoEditingId === id) cancelTodoEdit();
+    saveState();
+    renderTodoCard();
+    renderTodoSheet();
+  }
+
   // ---------- checkin render ----------
   function ckRow(className) {
     var row = document.createElement('div');
@@ -643,6 +864,32 @@
     }
     return wrap;
   }
+  function entryText(text) {
+    var wrap = document.createElement('div');
+    wrap.className = 'entry-text-wrap';
+    var body = document.createElement('div');
+    body.className = 'text';
+    body.textContent = text || '';
+    var s = String(text || '');
+    var long = s.length > 150 || (s.match(/\n/g) || []).length >= 5;
+    if (long) {
+      body.classList.add('is-clamped');
+      var btn = document.createElement('button');
+      btn.className = 'entry-expand';
+      btn.type = 'button';
+      btn.textContent = '展开';
+      btn.addEventListener('click', function () {
+        var clamped = body.classList.toggle('is-clamped');
+        btn.textContent = clamped ? '展开' : '收起';
+      });
+      wrap.appendChild(body);
+      wrap.appendChild(btn);
+    } else {
+      wrap.appendChild(body);
+    }
+    return wrap;
+  }
+
   function ckChev(open) {
     var s = document.createElement('span');
     s.className = 'ck-chev';
@@ -908,10 +1155,22 @@
     if (leaves.length) {
       var list = document.createElement('div');
       list.className = 'ck-leaves';
-      leaves.forEach(function (leaf) { list.appendChild(renderLeaf(leaf, editable, date)); });
+      var rest = [];
+      leaves.forEach(function (leaf, idx) {
+        if (idx < 4) list.appendChild(renderLeaf(leaf, editable, date));
+        else rest.push(leaf);
+      });
       parent.appendChild(list);
-      if (leaves.length > 4) {
-        parent.appendChild(ckText('ck-scroll-hint', '上下滑动 · 一屏约 4 个'));
+      if (rest.length) {
+        var more = document.createElement('button');
+        more.className = 'ck-show-more';
+        more.type = 'button';
+        more.textContent = '显示全部 ' + leaves.length + ' 个（还有 ' + rest.length + ' 个）';
+        more.addEventListener('click', function () {
+          rest.forEach(function (leaf) { list.appendChild(renderLeaf(leaf, editable, date)); });
+          more.remove();
+        });
+        parent.appendChild(more);
       }
     }
     groups.forEach(function (g) {
@@ -1358,6 +1617,7 @@
     el.dayLabel.textContent = weekLabel(currentDate);
     renderSeasonRange();
     renderStartup();
+    renderTodoCard();
     renderCheckin();
     renderMainStream();
   }
@@ -1401,7 +1661,6 @@
     row.className = 'entry ' + (i % 2 ? 'b' : 'a');
     var dot = document.createElement('span'); dot.className = 'dot';
     var body = document.createElement('div'); body.className = 'body';
-    var text = document.createElement('div'); text.className = 'text'; text.textContent = e.text || '';
     var photos = photoStrip(e.photos || []);
     var meta = document.createElement('div'); meta.className = 'meta';
     var time = document.createElement('span'); time.textContent = fullTime(e.at);
@@ -1412,7 +1671,7 @@
     sup.addEventListener('click', function () { openComposer('addSupplement', { threadId: t.id, entryId: e.id }); });
     meta.appendChild(time);
     meta.appendChild(sup);
-    body.appendChild(text);
+    body.appendChild(entryText(e.text || ''));
     body.appendChild(photos);
     body.appendChild(meta);
     row.appendChild(dot);
@@ -1425,12 +1684,11 @@
     row.style.setProperty('--c', PALETTE[t.color] || PALETTE[0]);
     var dot = document.createElement('span'); dot.className = 'dot';
     var body = document.createElement('div'); body.className = 'body';
-    var text = document.createElement('div'); text.className = 'text'; text.textContent = s.text || '';
     var photos = photoStrip(s.photos || []);
     var meta = document.createElement('div'); meta.className = 'meta';
     var time = document.createElement('span'); time.textContent = fullTime(s.at);
     meta.appendChild(time);
-    body.appendChild(text);
+    body.appendChild(entryText(s.text || ''));
     body.appendChild(photos);
     body.appendChild(meta);
     row.appendChild(dot);
@@ -1835,7 +2093,15 @@
     return '\ufeff' + rows.map(function (r) { return r.map(csvEsc).join(','); }).join('\r\n');
   }
 
-  function buildJSON(dates, range, full) {
+  function buildTodosCSV(todos) {
+    var rows = [['日期', '时间', '待办', '完成', '完成时间']];
+    (todos || []).slice().sort(todoSort).forEach(function (t) {
+      rows.push([t.date || '', t.time || '', t.text || '', t.done ? '已完成' : '未完成', t.doneAt ? fullTime(t.doneAt) : '']);
+    });
+    return '\ufeff' + rows.map(function (r) { return r.map(csvEsc).join(','); }).join('\r\n');
+  }
+
+  function buildJSON(dates, range, full, todos) {
     var days = {};
     var checkins = {};
     (dates || []).forEach(function (d) {
@@ -1851,6 +2117,7 @@
       checkins: checkins,
       progress: state.progress,
       plan: state.plan,
+      todos: todos || [],
       lastExport: state.lastExport,
       exportMeta: {
         full: !!full,
@@ -1894,7 +2161,19 @@
     return '<div class="checkin"><b>打卡</b> ' + escapeHtml(parts.join(' · ')) + '</div>';
   }
 
-  function buildReadingHTML(dates) {
+  function todoSummaryHTML(date, todos) {
+    var list = (todos || []).filter(function (t) { return t.date === date; });
+    if (!list.length) return '';
+    var parts = list.map(function (t) {
+      return '<div class="todo-line' + (t.done ? ' done' : '') + '">' +
+        (t.done ? '✓ ' : '○ ') + escapeHtml(t.text || '') +
+        (t.time ? ' <span class="ttime">' + escapeHtml(t.time) + '</span>' : '') +
+        '</div>';
+    }).join('');
+    return '<div class="todos"><b>待办</b>' + parts + '</div>';
+  }
+
+  function buildReadingHTML(dates, todos) {
     dates = dates || Array.from(new Set(Object.keys(state.days).concat(Object.keys(state.checkins)))).sort();
     var css = 'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;max-width:760px;margin:0 auto;padding:24px 16px;background:#f6f4ef;color:#22211e;line-height:1.7}' +
       'h1{font-size:20px;margin:0 0 4px}h2{font-size:14px;color:#8d877c;margin:30px 0 8px;font-weight:600}' +
@@ -1904,6 +2183,8 @@
       '.supp{margin-left:18px;border-left:2px dashed #ddd;padding-left:10px}' +
       '.time{font-size:11px;color:#8d877c;margin-bottom:2px}.text{white-space:pre-wrap;font-size:15px}' +
       '.checkin{background:#eef4ef;border-radius:10px;padding:8px 11px;font-size:12px;color:#3d5a4f;margin:8px 0}' +
+      '.todos{background:#fbfaf7;border:1px solid #eee;border-radius:10px;padding:8px 11px;font-size:12px;margin:8px 0}' +
+      '.todo-line{padding:2px 0}.todo-line.done{color:#9a948a;text-decoration:line-through}.ttime{color:#8d877c;font-size:11px}' +
       '.photos img{width:90px;height:90px;object-fit:cover;border-radius:8px;margin:6px 6px 0 0}';
     var out = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -1913,7 +2194,8 @@
     dates.forEach(function (date) {
       var day = state.days[date];
       var summary = checkinSummaryHTML(date);
-      if (!day && !summary) return;
+      var todoHtml = todoSummaryHTML(date, todos);
+      if (!day && !summary && !todoHtml) return;
       out += '<h2>' + escapeHtml(date) + '</h2>';
       if (day) {
         day.threads.forEach(function (t) {
@@ -1933,6 +2215,7 @@
         });
       }
       if (summary) out += summary;
+      if (todoHtml) out += todoHtml;
     });
     return out + '</body></html>';
   }
@@ -2013,13 +2296,18 @@
     var checkinDates = Object.keys(state.checkins).filter(function (d) {
       return !range || (d >= range.start && d <= range.end);
     }).sort();
-    var allDates = Array.from(new Set(dates.concat(checkinDates))).sort();
+    var todoList = (state.todos || []).filter(function (t) {
+      return !range || (t.date >= range.start && t.date <= range.end);
+    }).sort(todoSort);
+    var todoDates = todoList.map(function (t) { return t.date; });
+    var allDates = Array.from(new Set(dates.concat(checkinDates, todoDates))).sort();
     var files = [];
     files.push({ name: 'data.csv', data: new TextEncoder().encode(buildCSV(dates)) });
     files.push({ name: 'checkin.csv', data: new TextEncoder().encode(buildCheckinCSV(checkinDates, range)) });
+    files.push({ name: 'todos.csv', data: new TextEncoder().encode(buildTodosCSV(todoList)) });
     files.push({ name: 'checklist.md', data: new TextEncoder().encode(buildChecklistMarkdown()) });
-    files.push({ name: 'data.json', data: new TextEncoder().encode(buildJSON(allDates, range, full)) });
-    files.push({ name: 'index.html', data: new TextEncoder().encode(buildReadingHTML(allDates)) });
+    files.push({ name: 'data.json', data: new TextEncoder().encode(buildJSON(allDates, range, full, todoList)) });
+    files.push({ name: 'index.html', data: new TextEncoder().encode(buildReadingHTML(allDates, todoList)) });
     var ids = collectPhotoIds(dates);
     for (var i = 0; i < ids.length; i++) {
       if (!db) break;
@@ -2055,7 +2343,8 @@
         range = { start: start, end: end };
         dates = Object.keys(state.days).filter(function (d) { return d >= start && d <= end; }).sort();
         var checkinDates = Object.keys(state.checkins).filter(function (d) { return d >= start && d <= end; });
-        if (!dates.length && !checkinDates.length) { toast('这个范围没有记录'); return; }
+        var todoDates = (state.todos || []).filter(function (t) { return t.date >= start && t.date <= end; });
+        if (!dates.length && !checkinDates.length && !todoDates.length) { toast('这个范围没有记录'); return; }
         filename = 'NewCure_' + start + '_' + end + '.zip';
       }
       var zip = await buildZip(dates, range, full);
@@ -2197,6 +2486,12 @@
     progress['专业/数学/级数'] = addDays(d, -2);
     var plan = { weekStart: weekStart(d), days: {}, overrides: {} };
     plan.days[d] = ['专业', '英语', '逻辑'];
+    var todos = [
+      { id: 'td1', text: '把建模的笔记整理成一段话', date: d, time: '', done: false, createdAt: at(9, 0) },
+      { id: 'td2', text: '买水', date: d, time: '18:00', done: false, createdAt: at(9, 5) },
+      { id: 'td3', text: '补一下昨天“正反演”的例子', date: addDays(d, -1), time: '', done: false, createdAt: at(9, 10) },
+      { id: 'td4', text: '看一眼相干性', date: d, time: '', done: true, createdAt: at(9, 15), doneAt: at(10, 0) }
+    ];
     return normalizeState({
       version: 3,
       goal: DEFAULT_GOAL,
@@ -2206,6 +2501,7 @@
       checkins: checkins,
       progress: progress,
       plan: plan,
+      todos: todos,
       lastExport: null
     });
   }
@@ -2229,6 +2525,9 @@
     knowledgePriorityWrap: $('knowledgePriorityWrap'), knowledgePriority: $('knowledgePriority'),
     knowledgeSave: $('knowledgeSave'), knowledgeCancel: $('knowledgeCancel'),
     earlySheet: $('earlySheet'), earlyCutoff: $('earlyCutoff'), earlySave: $('earlySave'), earlyCancel: $('earlyCancel'),
+    todoCard: $('todoCard'), todoSummary: $('todoSummary'), todoPreview: $('todoPreview'), todoOpen: $('todoOpen'),
+    todoSheet: $('todoSheet'), todoText: $('todoText'), todoDate: $('todoDate'), todoTime: $('todoTime'),
+    todoSave: $('todoSave'), todoCancelEdit: $('todoCancelEdit'), todoList: $('todoList'), todoClose: $('todoClose'),
     exportSheet: $('exportSheet'), exportLast: $('exportLast'), exportStart: $('exportStart'), exportEnd: $('exportEnd'), exportFull: $('exportFull'),
     importInput: $('importInput'),
     installLink: $('installLink'), installSheet: $('installSheet'), installClose: $('installClose'),
@@ -2267,6 +2566,18 @@
     el.knowledgeCancel.addEventListener('click', closeKnowledge);
     el.earlySave.addEventListener('click', saveEarlyConfig);
     el.earlyCancel.addEventListener('click', closeEarlyConfig);
+    el.todoOpen.addEventListener('click', openTodoSheet);
+    el.todoClose.addEventListener('click', closeTodoSheet);
+    el.todoSave.addEventListener('click', saveTodo);
+    el.todoCancelEdit.addEventListener('click', cancelTodoEdit);
+    el.todoText.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); saveTodo(); }
+    });
+    ['today', 'week', 'all'].forEach(function (r) {
+      var id = 'todoRange' + r.charAt(0).toUpperCase() + r.slice(1);
+      var btn = $(id);
+      if (btn) btn.addEventListener('click', function () { setTodoRange(r); });
+    });
     $('exportClose').addEventListener('click', closeExport);
     $('exportShare').addEventListener('click', function () { exportZip(false); });
     el.exportFull.addEventListener('click', function () { exportZip(true); });
@@ -2286,6 +2597,7 @@
     el.classifySheet.addEventListener('click', function (ev) { if (ev.target === el.classifySheet) closeClassify(); });
     el.knowledgeSheet.addEventListener('click', function (ev) { if (ev.target === el.knowledgeSheet) closeKnowledge(); });
     el.earlySheet.addEventListener('click', function (ev) { if (ev.target === el.earlySheet) closeEarlyConfig(); });
+    el.todoSheet.addEventListener('click', function (ev) { if (ev.target === el.todoSheet) closeTodoSheet(); });
     el.exportSheet.addEventListener('click', function (ev) { if (ev.target === el.exportSheet) closeExport(); });
     el.installSheet.addEventListener('click', function (ev) { if (ev.target === el.installSheet) el.installSheet.classList.remove('open'); });
     window.addEventListener('pagehide', function () {

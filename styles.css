@@ -155,6 +155,7 @@ main{max-width:var(--max);margin:0 auto;padding:4px 12px 0}
 .goal-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px}
 .season-range{font-size:11px;color:var(--muted);white-space:nowrap}
 .goal-actions{margin-top:0}
+#editGoal:disabled{opacity:.35}
 .goal-dates{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
 .goal-dates label{flex:1;min-width:140px;display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
 .goal-dates input{border:1px solid var(--line);border-radius:9px;padding:8px;font:inherit;font-size:14px;background:#fbfaf7;color:var(--ink)}
@@ -215,7 +216,9 @@ main{max-width:var(--max);margin:0 auto;padding:4px 12px 0}
 .todo-item .ttext{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
 .todo-item .tmeta{font-size:10px;color:var(--muted);margin-top:2px}
 .todo-item .tactions{display:flex;gap:3px;flex:0 0 auto}
-.todo-item .tactions button{background:none;border:none;color:#b0a99d;font-size:10.5px;padding:0 2px}
+.todo-item .tactions button{border:none;font-size:10.5px;padding:3px 6px;border-radius:6px}
+.todo-item .tact-edit{background:var(--accent);color:#fff;font-size:11px;padding:4px 9px}
+.todo-item .tact-del{background:transparent;color:#b0a99d;padding:3px 4px}
 .todo-done-toggle{width:100%;text-align:left;background:none;border:none;color:var(--muted);font-size:10.5px;padding:5px 0 0}
 
 .checkin{
@@ -279,6 +282,13 @@ button.ck-box{cursor:pointer}
 .ck-note-text{color:#4c4a44}
 .ck-other-text{color:#4c4a44}
 .ck-note-act{background:none;border:none;color:#b0a99d;font-size:11px;padding:0 2px;line-height:1.4;flex:0 0 auto}
+.ck-manage-row{display:flex;gap:6px;flex-wrap:wrap;padding:6px 0 2px;border-top:1px dashed #e5dfd3;margin-top:4px}
+.ck-manage-btn{border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--muted);font-size:10px;padding:3px 7px}
+.ck-counter-manage{display:flex;gap:4px;justify-content:flex-end;padding:2px 0}
+.ck-counter-manage button{background:none;border:none;color:#b0a99d;font-size:10px;padding:0 2px}
+.ck-archive-title{font-size:10px;color:var(--muted);padding:5px 0 2px}
+.ck-archive-row{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#9a948a;padding:3px 0}
+.ck-archive-row button{background:none;border:none;color:var(--accent);font-size:10px;padding:0 2px}
 .ck-early{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:12.5px;border-bottom:1px dashed #e5dfd3}
 .ck-early:last-child{border-bottom:none}
 .ck-early .ck-box{width:16px;height:16px;border-radius:4px;font-size:10px}

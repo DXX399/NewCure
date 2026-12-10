@@ -117,6 +117,7 @@
       <label>结束日期<input type="date" id="goalEnd"></label>
     </div>
     <div class="sheet-actions">
+      <button id="startStage" class="link">开始新阶段</button>
       <span class="spacer"></span>
       <button id="goalCancel">取消</button>
       <button class="primary" id="goalSave">保存</button>
@@ -172,6 +173,22 @@
     <div class="sheet-actions">
       <span class="spacer"></span>
       <button class="primary" id="installClose">知道了</button>
+    </div>
+  </div>
+</div>
+
+<!-- 添加/修改计数条目 -->
+<div class="sheet" id="counterSheet">
+  <div class="sheet-inner">
+    <div class="sheet-title" id="counterTitle">添加计数</div>
+    <label class="field-label">名称
+      <input type="text" id="counterName" placeholder="例如：喝水、散步">
+    </label>
+    <p class="hint" id="counterParentLabel"></p>
+    <div class="sheet-actions">
+      <span class="spacer"></span>
+      <button id="counterCancel">取消</button>
+      <button class="primary" id="counterSave">保存</button>
     </div>
   </div>
 </div>

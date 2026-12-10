@@ -16,7 +16,7 @@
   var deferredPrompt = null;
   var saveTimer = null;
   var photoCache = new Map();
-  var ui = { open: {}, checkinOpen: false, planEditors: null, classifyOtherId: null, classifyValue: '', knowledgeParent: null, knowledgeMode: 'leaf', earlyChildId: null, todoRange: 'today', todoEditingId: null, todoShowCompleted: false };
+  var ui = { open: {}, checkinOpen: false, planEditors: null, classifyOtherId: null, classifyValue: '', knowledgeParent: null, knowledgeMode: 'leaf', earlyChildId: null, todoRange: 'today', todoEditingId: null, todoShowCompleted: false, manageBase: {}, counterParentId: null, counterEditId: null };
 
   // ---------- utils ----------
   function $(id) { return document.getElementById(id); }
@@ -117,17 +117,30 @@
         { id: '历史', label: '历史', type: 'curriculum', priority: 'T4', children: [] },
         { id: '写字', label: '写字', type: 'accumulation', unit: 'day', priority: 'T4' },
         { id: '英语', label: '英语', type: 'accumulation', unit: 'day', priority: 'T1' },
+        { id: '阅读', label: '阅读', type: 'accumulation', unit: 'day', priority: 'T1' },
         { id: '其他', label: '其他', type: 'record' }
       ]
     };
   }
 
   // ---------- state ----------
+  function defaultStages() {
+    var lines = DEFAULT_GOAL.split('\n');
+    return [{
+      id: 'stage-1',
+      title: lines[0] || '第一季',
+      text: lines.slice(1).join('\n'),
+      start: '2026-11-26',
+      end: null
+    }];
+  }
+
   function defaultState() {
     return {
-      version: 4,
+      version: 5,
       goal: DEFAULT_GOAL,
       season: { start: '2026-11-26', end: null },
+      stages: defaultStages(),
       days: {},
       checklist: defaultChecklist(),
       checkins: {},
@@ -152,6 +165,59 @@
     if (!s.plan.overrides) s.plan.overrides = {};
     if (!s.todos) s.todos = [];
     var oldVersion = Number(s.version || 0);
+    if (oldVersion < 5) {
+      if (!s.stages || !s.stages.length) {
+        var seasonStart = (s.season && s.season.start) || '2026-11-26';
+        var currentLines = String(s.goal || DEFAULT_GOAL).split('\n');
+        var currentStage = {
+          id: 'stage-current',
+          title: currentLines[0] || '当前阶段',
+          text: currentLines.slice(1).join('\n'),
+          start: seasonStart,
+          end: null
+        };
+        if (seasonStart > '2026-11-26') {
+          var firstLines = DEFAULT_GOAL.split('\n');
+          s.stages = [
+            {
+              id: 'stage-1',
+              title: firstLines[0] || '第一季',
+              text: firstLines.slice(1).join('\n'),
+              start: '2026-11-26',
+              end: addDays(seasonStart, -1)
+            },
+            Object.assign({}, currentStage, { id: 'stage-2' })
+          ];
+        } else {
+          s.stages = [currentStage];
+        }
+      }
+      if (!s.checklist.crafts.some(function (c) { return c.id === '阅读' || c.label === '阅读'; })) {
+        var reading = { id: '阅读', label: '阅读', type: 'accumulation', unit: 'day', priority: 'T1' };
+        var otherIdx = -1;
+        s.checklist.crafts.forEach(function (c, i) { if (c.id === '其他' || c.label === '其他') otherIdx = i; });
+        if (otherIdx >= 0) s.checklist.crafts.splice(otherIdx, 0, reading);
+        else s.checklist.crafts.push(reading);
+      }
+      if (s.plan) {
+        s.plan.weekStart = null;
+        s.plan.days = {};
+        if (!s.plan.overrides) s.plan.overrides = {};
+      }
+    }
+    s.stages = (s.stages || []).map(function (st, i) {
+      return {
+        id: st.id || ('stage-' + (i + 1)),
+        title: st.title || ('第' + (i + 1) + '季'),
+        text: st.text || '',
+        start: st.start || '2026-11-26',
+        end: st.end || null
+      };
+    }).sort(function (a, b) { return String(a.start).localeCompare(String(b.start)); });
+    if (!s.stages.length) s.stages = defaultStages();
+    if (!s.stages.some(function (st) { return !st.end; })) {
+      s.stages[s.stages.length - 1].end = null;
+    }
     if (oldVersion < 4) {
       Object.keys(s.checkins).forEach(function (date) {
         var ci = s.checkins[date];
@@ -175,7 +241,7 @@
         });
       });
     }
-    s.version = 4;
+    s.version = 5;
     return s;
   }
 
@@ -460,7 +526,7 @@
   }
 
   // ---------- plan ----------
-  var PRIORITY_BY_LABEL = { '专业': 'T1', '英语': 'T1', '古诗词': 'T1', '逻辑': 'T2', '古文': 'T3', '历史': 'T4', '写字': 'T4' };
+  var PRIORITY_BY_LABEL = { '专业': 'T1', '英语': 'T1', '阅读': 'T1', '古诗词': 'T1', '逻辑': 'T2', '古文': 'T3', '历史': 'T4', '写字': 'T4' };
   var PRIORITY_ORDER = { 'T1': 1, 'T2': 2, 'T3': 3, 'T4': 4, 'T5': 5 };
   function planUnits() {
     var units = [];
@@ -498,37 +564,57 @@
       state.plan = { weekStart: ws, days: {}, overrides: state.plan.overrides || {} };
       return;
     }
-    var targets = { '专业': 5, '英语': 4, '古诗词': 3, '逻辑': 3, '古文': 2, '历史': 2, '写字': 2 };
-    var slots = [];
+    var targets = { '专业': 4, '英语': 3, '阅读': 3, '古诗词': 2, '逻辑': 3, '古文': 2, '历史': 2, '写字': 2 };
+    var counts = {};
     units.forEach(function (u) {
       var n = targets[u.label];
       if (!n) n = 1;
-      for (var i = 0; i < n; i++) slots.push(u);
+      counts[u.id] = n;
     });
-    while (slots.length < 21) slots.push(units[slots.length % units.length]);
-    while (slots.length > 21) slots.pop();
+    var total = Object.keys(counts).reduce(function (a, k) { return a + counts[k]; }, 0);
+    while (total < 21) {
+      var extra = units[total % units.length];
+      counts[extra.id] = (counts[extra.id] || 0) + 1;
+      total++;
+    }
+    while (total > 21) {
+      var last = units[units.length - 1];
+      if (!counts[last.id]) break;
+      counts[last.id]--;
+      total--;
+    }
     var rnd = seeded(ws);
-    for (var i = slots.length - 1; i > 0; i--) {
-      var j = Math.floor(rnd() * (i + 1));
-      var tmp = slots[i]; slots[i] = slots[j]; slots[j] = tmp;
-    }
-    var days = {};
-    for (var d0 = 0; d0 < 7; d0++) days[addDays(ws, d0)] = [];
-    for (var round = 0; round < 3; round++) {
-      for (var d = 0; d < 7; d++) {
-        var dateKey = addDays(ws, d);
-        var day = days[dateKey];
-        var pick = -1;
-        for (var s = 0; s < slots.length; s++) {
-          if (!day.some(function (x) { return x.label === slots[s].label; })) { pick = s; break; }
+    var dayLists = [];
+    for (var d0 = 0; d0 < 7; d0++) dayLists.push({ date: addDays(ws, d0), list: [] });
+    units.forEach(function (u) {
+      var n = counts[u.id] || 0;
+      for (var k = 0; k < n; k++) {
+        var candidates = dayLists.filter(function (d) {
+          return d.list.length < 3 && !d.list.some(function (x) { return x.label === u.label; });
+        });
+        if (!candidates.length) {
+          candidates = dayLists.filter(function (d) { return d.list.length < 3; });
         }
-        if (pick === -1 && slots.length) pick = 0;
-        if (pick >= 0) day.push(slots.splice(pick, 1)[0]);
+        candidates.sort(function (a, b) {
+          if (a.list.length !== b.list.length) return a.list.length - b.list.length;
+          return rnd() - 0.5;
+        });
+        if (candidates.length) candidates[0].list.push(u);
       }
-    }
+    });
+    dayLists.forEach(function (d) {
+      while (d.list.length < 3) {
+        var fill = units.filter(function (u) { return !d.list.some(function (x) { return x.label === u.label; }); })[0] || units[0];
+        d.list.push(fill);
+      }
+      for (var i = d.list.length - 1; i > 0; i--) {
+        var j = Math.floor(rnd() * (i + 1));
+        var tmp = d.list[i]; d.list[i] = d.list[j]; d.list[j] = tmp;
+      }
+    });
     var outDays = {};
-    Object.keys(days).forEach(function (k) {
-      outDays[k] = days[k].map(function (x) { return x.id; });
+    dayLists.forEach(function (d) {
+      outDays[d.date] = d.list.map(function (x) { return x.id; });
     });
     state.plan = { weekStart: ws, days: outDays, overrides: state.plan.overrides || {} };
   }
@@ -551,12 +637,30 @@
     }).filter(Boolean);
   }
 
-  // ---------- season ----------
+  // ---------- stages / season ----------
+  function stageForDate(date) {
+    var stages = (state.stages || []).slice().sort(function (a, b) { return String(a.start).localeCompare(String(b.start)); });
+    if (!stages.length) return null;
+    for (var i = 0; i < stages.length; i++) {
+      var st = stages[i];
+      if (date >= st.start && (!st.end || date <= st.end)) return st;
+    }
+    if (date < stages[0].start) return stages[0];
+    return stages[stages.length - 1];
+  }
+  function activeStage() {
+    var stages = state.stages || [];
+    return stages.filter(function (st) { return !st.end; })[0] || stages[stages.length - 1] || null;
+  }
+  function stageEditable(stage) {
+    return !!stage && !stage.end && isToday(currentDate) && currentDate >= stage.start;
+  }
+  function stageRange(stage) {
+    if (!stage) return '';
+    return stage.start + '----' + (stage.end || '');
+  }
   function renderSeasonRange() {
-    var s = state.season || {};
-    var start = s.start || '2026-11-26';
-    var end = s.end ? s.end : '';
-    el.seasonRange.textContent = start + '----' + end;
+    el.seasonRange.textContent = stageRange(stageForDate(currentDate));
   }
 
   // ---------- startup ----------
@@ -590,12 +694,13 @@
   }
 
   // ---------- todos ----------
-  function todoToday() { return fmtDate(new Date()); }
+  function todoToday() { return currentDate; }
+  function actualToday() { return fmtDate(new Date()); }
   function todoDateLabel(date) {
-    var today = todoToday();
-    if (date === today) return '今天';
-    if (date === addDays(today, -1)) return '昨天';
-    if (date === addDays(today, 1)) return '明天';
+    var day = todoToday();
+    if (date === day) return day === actualToday() ? '今天' : '当天';
+    if (date === addDays(day, -1)) return '昨天';
+    if (date === addDays(day, 1)) return '明天';
     return weekLabel(date);
   }
   function todoSort(a, b) {
@@ -627,7 +732,7 @@
     var todayAll = (state.todos || []).filter(function (t) { return t.date === today; });
     var unfinished = todayAll.filter(function (t) { return !t.done; });
     var overdue = todoOverdue();
-    var summary = '今天 ' + todayAll.length + ' 件';
+    var summary = todoDateLabel(today) + ' ' + todayAll.length + ' 件';
     if (unfinished.length) summary += ' · 未完成 ' + unfinished.length;
     if (overdue.length) summary += ' · 逾期 ' + overdue.length;
     el.todoSummary.textContent = summary;
@@ -637,7 +742,7 @@
     if (!preview.length) {
       var empty = document.createElement('div');
       empty.className = 'todo-empty';
-      empty.textContent = '今天没有未完成的待办。点“全部”加一条。';
+      empty.textContent = todoDateLabel(today) + '没有未完成的待办。点“全部”加一条。';
       el.todoPreview.appendChild(empty);
       return;
     }
@@ -697,10 +802,12 @@
     var actions = document.createElement('div');
     actions.className = 'tactions';
     var edit = document.createElement('button');
+    edit.className = 'tact-edit';
     edit.type = 'button';
     edit.textContent = '改';
     edit.addEventListener('click', function () { startTodoEdit(t.id); });
     var del = document.createElement('button');
+    del.className = 'tact-del';
     del.type = 'button';
     del.textContent = '×';
     del.addEventListener('click', function () { deleteTodo(t.id); });
@@ -714,13 +821,18 @@
       var btn = $('todoRange' + r.charAt(0).toUpperCase() + r.slice(1));
       if (btn) btn.classList.toggle('is-active', ui.todoRange === r);
     });
+    var dayLabel = todoDateLabel(todoToday());
+    var todayBtn = $('todoRangeToday');
+    if (todayBtn) todayBtn.textContent = dayLabel;
+    var title = el.todoSheet.querySelector('.sheet-title');
+    if (title) title.textContent = '待办 · ' + dayLabel;
     el.todoList.innerHTML = '';
     var range = ui.todoRange || 'today';
     var tasks = todoRangeTasks(range);
     var overdue = range === 'today' ? todoOverdue() : [];
-    var open = tasks.filter(function (t) { return !t.done; });
-    var done = tasks.filter(function (t) { return t.done; });
-    function section(title, list, cls) {
+    var open = range === 'today' ? tasks : tasks.filter(function (t) { return !t.done; });
+    var done = range === 'today' ? [] : tasks.filter(function (t) { return t.done; });
+    function section(title, list) {
       if (!list.length) return;
       var box = document.createElement('div');
       box.className = 'todo-section';
@@ -730,12 +842,11 @@
     }
     if (overdue.length) section('逾期', overdue);
     if (range === 'today') {
-      var todayList = open.filter(function (t) { return t.date === todoToday(); });
-      section('今天', todayList);
+      section(dayLabel, open);
     } else {
       section('', open);
     }
-    if (!overdue.length && !open.length) {
+    if (!overdue.length && !tasks.length) {
       var empty = document.createElement('div');
       empty.className = 'todo-empty';
       empty.textContent = '这个范围没有待办。';
@@ -930,6 +1041,7 @@
 
   function baseHasActivity(g, ci) {
     return (g.children || []).some(function (child) {
+      if (child.archived) return false;
       if (child.type === 'early') return !!ci.earlySleep;
       var cnt = (ci.counters && ci.counters[child.id]) ? ci.counters[child.id].length : 0;
       var notes = (ci.counterNotes && ci.counterNotes[child.id]) ? ci.counterNotes[child.id].length : 0;
@@ -957,10 +1069,46 @@
     if (open) {
       var detail = document.createElement('div');
       detail.className = 'ck-detail';
-      (g.children || []).forEach(function (child) {
+      var manageable = !!ui.manageBase[g.id];
+      (g.children || []).filter(function (c) { return !c.archived; }).forEach(function (child) {
         if (child.type === 'early') detail.appendChild(renderEarly(child, ci, editable, date));
         else detail.appendChild(renderCounter(g, child, ci, editable, date));
       });
+      var mrow = document.createElement('div');
+      mrow.className = 'ck-manage-row';
+      var add = document.createElement('button');
+      add.className = 'ck-manage-btn';
+      add.type = 'button';
+      add.textContent = '＋ 计数';
+      add.addEventListener('click', function () { openCounterSheet(g.id, null); });
+      var manage = document.createElement('button');
+      manage.className = 'ck-manage-btn';
+      manage.type = 'button';
+      manage.textContent = manageable ? '完成管理' : '管理计数';
+      manage.addEventListener('click', function () {
+        ui.manageBase[g.id] = !ui.manageBase[g.id];
+        renderCheckin();
+      });
+      mrow.appendChild(add);
+      mrow.appendChild(manage);
+      if (editable) detail.appendChild(mrow);
+      if (manageable && editable) {
+        var archived = (g.children || []).filter(function (c) { return c.archived && c.type === 'counter'; });
+        if (archived.length) {
+          detail.appendChild(ckText('ck-archive-title', '已归档'));
+          archived.forEach(function (c) {
+            var ar = document.createElement('div');
+            ar.className = 'ck-archive-row';
+            ar.appendChild(ckText('', c.label));
+            var restore = document.createElement('button');
+            restore.type = 'button';
+            restore.textContent = '恢复';
+            restore.addEventListener('click', function () { restoreCounter(c.id); });
+            ar.appendChild(restore);
+            detail.appendChild(ar);
+          });
+        }
+      }
       wrap.appendChild(detail);
     }
     return wrap;
@@ -1005,6 +1153,21 @@
       head.appendChild(actions);
     }
     box.appendChild(head);
+    if (editable && ui.manageBase[parent.id]) {
+      var mng = document.createElement('div');
+      mng.className = 'ck-counter-manage';
+      var editCount = document.createElement('button');
+      editCount.type = 'button';
+      editCount.textContent = '改';
+      editCount.addEventListener('click', function () { openCounterSheet(parent.id, child); });
+      var archiveCount = document.createElement('button');
+      archiveCount.type = 'button';
+      archiveCount.textContent = '归档';
+      archiveCount.addEventListener('click', function () { archiveCounter(child.id); });
+      mng.appendChild(editCount);
+      mng.appendChild(archiveCount);
+      box.appendChild(mng);
+    }
 
     if (notes.length) {
       var list = document.createElement('div');
@@ -1050,6 +1213,88 @@
     if (!arr.length) return;
     arr.pop();
     saveState(); renderCheckin();
+  }
+
+  function migrateCounterData(oldId, newId) {
+    if (!oldId || !newId || oldId === newId) return;
+    Object.keys(state.checkins || {}).forEach(function (date) {
+      var ci = state.checkins[date];
+      if (!ci) return;
+      if (ci.counters && ci.counters[oldId]) {
+        if (!ci.counters[newId]) ci.counters[newId] = [];
+        ci.counters[newId] = ci.counters[newId].concat(ci.counters[oldId]);
+        delete ci.counters[oldId];
+      }
+      if (ci.counterNotes && ci.counterNotes[oldId]) {
+        if (!ci.counterNotes[newId]) ci.counterNotes[newId] = [];
+        ci.counterNotes[newId] = ci.counterNotes[newId].concat(ci.counterNotes[oldId]);
+        delete ci.counterNotes[oldId];
+      }
+    });
+  }
+  function openCounterSheet(parentId, child) {
+    if (!isToday(currentDate)) return;
+    var parent = findChecklistNode(parentId);
+    if (!parent) return;
+    ui.counterParentId = parentId;
+    ui.counterEditId = child ? child.id : null;
+    el.counterTitle.textContent = child ? '修改计数条目' : '添加计数';
+    el.counterName.value = child ? child.label : '';
+    el.counterParentLabel.textContent = '所属：' + parent.label;
+    el.counterSheet.classList.add('open');
+    setTimeout(function () { el.counterName.focus(); }, 60);
+  }
+  function closeCounterSheet() {
+    el.counterSheet.classList.remove('open');
+    ui.counterParentId = null;
+    ui.counterEditId = null;
+  }
+  function saveCounter() {
+    if (!isToday(currentDate)) return;
+    var label = el.counterName.value.trim();
+    if (!label) { el.counterName.focus(); return; }
+    if (label.indexOf('/') >= 0) { toast('名称里不要带 /'); return; }
+    var parent = findChecklistNode(ui.counterParentId);
+    if (!parent) { toast('找不到所属组'); return; }
+    var newId = parent.id + '/' + label;
+    if (ui.counterEditId) {
+      var child = findChecklistNode(ui.counterEditId);
+      if (!child) { closeCounterSheet(); return; }
+      if (ui.counterEditId !== newId) {
+        if (findChecklistNode(newId)) { toast('这个名称已经存在'); return; }
+        migrateCounterData(ui.counterEditId, newId);
+        child.id = newId;
+      }
+      child.label = label;
+    } else {
+      if (findChecklistNode(newId)) { toast('这个名称已经存在'); return; }
+      if (!parent.children) parent.children = [];
+      parent.children.push({ id: newId, label: label, type: 'counter' });
+    }
+    ui.open[parent.id] = true;
+    ui.manageBase[parent.id] = true;
+    saveState();
+    closeCounterSheet();
+    renderCheckin();
+  }
+  function archiveCounter(id) {
+    if (!isToday(currentDate)) return;
+    var child = findChecklistNode(id);
+    if (!child) return;
+    if (!confirm('归档“' + child.label + '”？历史计数会保留，只是不再显示在每日打卡里。')) return;
+    child.archived = true;
+    saveState();
+    renderCheckin();
+    toast('已归档，历史保留');
+  }
+  function restoreCounter(id) {
+    if (!isToday(currentDate)) return;
+    var child = findChecklistNode(id);
+    if (!child) return;
+    child.archived = false;
+    saveState();
+    renderCheckin();
+    toast('已恢复');
   }
 
   function renderEarly(child, ci, editable, date) {
@@ -1589,31 +1834,74 @@
     renderCheckin();
   }
 
-  // ---------- goal ----------
+  // ---------- goal / stage ----------
+  function syncStageCompat() {
+    var st = activeStage();
+    if (!st) return;
+    state.goal = st.title + '\n' + st.text;
+    state.season = { start: st.start, end: st.end || null };
+  }
   function openGoal() {
-    el.goalInput.value = state.goal || DEFAULT_GOAL;
-    el.goalStart.value = (state.season && state.season.start) || '2026-11-26';
-    el.goalEnd.value = (state.season && state.season.end) || '';
+    var st = stageForDate(currentDate);
+    if (!stageEditable(st)) { toast('过去的阶段只读'); return; }
+    ui.editingStageId = st.id;
+    el.goalInput.value = (st.title + '\n' + st.text).trim();
+    el.goalStart.value = st.start;
+    el.goalEnd.value = st.end || '';
     el.goalSheet.classList.add('open');
     setTimeout(function () { el.goalInput.focus(); }, 60);
   }
-  function closeGoal() { el.goalSheet.classList.remove('open'); }
+  function closeGoal() { el.goalSheet.classList.remove('open'); ui.editingStageId = null; }
   function saveGoal() {
-    var v = el.goalInput.value.trim();
-    state.goal = v || DEFAULT_GOAL;
-    if (!state.season) state.season = { start: '2026-11-26', end: null };
-    state.season.start = el.goalStart.value || state.season.start || '2026-11-26';
-    state.season.end = el.goalEnd.value || null;
+    var st = (state.stages || []).filter(function (x) { return x.id === ui.editingStageId; })[0];
+    if (!st || !stageEditable(st)) { toast('这个阶段不能改'); return; }
+    var lines = el.goalInput.value.trim().split('\n');
+    var start = el.goalStart.value || st.start;
+    var end = el.goalEnd.value || null;
+    if (end && end < start) { toast('结束日期不能早于开始日期'); return; }
+    st.title = lines[0] || '当前阶段';
+    st.text = lines.slice(1).join('\n');
+    st.start = start;
+    st.end = end;
+    syncStageCompat();
     saveState();
     closeGoal();
     render();
   }
+  function startNewStage() {
+    var active = activeStage();
+    var today = fmtDate(new Date());
+    if (active && active.end) { toast('当前没有进行中的阶段'); return; }
+    if (active && today <= active.start) { toast('今天还没有超过当前阶段开始日'); return; }
+    if (!confirm('结束当前阶段，并从今天开始新阶段？')) return;
+    if (active) active.end = addDays(today, -1);
+    var n = (state.stages || []).length + 1;
+    var stage = {
+      id: uid(),
+      title: '第' + n + '季',
+      text: '',
+      start: today,
+      end: null
+    };
+    state.stages.push(stage);
+    state.stages.sort(function (a, b) { return String(a.start).localeCompare(String(b.start)); });
+    currentDate = today;
+    syncStageCompat();
+    saveState();
+    render();
+    ui.editingStageId = stage.id;
+    el.goalInput.value = stage.title + '\n';
+    el.goalStart.value = stage.start;
+    el.goalEnd.value = '';
+    el.goalSheet.classList.add('open');
+  }
 
   // ---------- main log render ----------
   function render() {
-    var lines = String(state.goal || '').split('\n');
-    el.goalSeason.textContent = lines[0] || '当前阶段';
-    el.goalText.textContent = lines.slice(1).join('\n');
+    var st = stageForDate(currentDate);
+    el.goalSeason.textContent = st ? st.title : '当前阶段';
+    el.goalText.textContent = st ? st.text : '';
+    if (el.editGoal) el.editGoal.disabled = !stageEditable(st);
     el.dayLabel.textContent = weekLabel(currentDate);
     renderSeasonRange();
     renderStartup();
@@ -1700,7 +1988,7 @@
   function openComposer(mode, opts) {
     opts = opts || {};
     var now = new Date();
-    var baseDate = mode === 'addSupplement' ? fmtDate(now) : currentDate;
+    var baseDate = fmtDate(now);
     var base = baseDate + 'T' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
     editor = {
       mode: mode,
@@ -1753,7 +2041,8 @@
     var at = (editor.exactAt && raw === localInput(editor.exactAt))
       ? editor.exactAt
       : fromInput(raw || localInput(new Date().toISOString()));
-    var day = ensureDay(currentDate);
+    var targetDate = editor.mode === 'addSupplement' ? currentDate : fmtDate(new Date(at));
+    var day = ensureDay(targetDate);
     if (editor.mode === 'newThread') {
       var last = day.threads.length ? day.threads[day.threads.length - 1].color : -1;
       day.threads.push({
@@ -1763,7 +2052,7 @@
       });
     } else if (editor.mode === 'addEntry') {
       var t = findThread(day, editor.threadId);
-      if (!t) return;
+      if (!t) { toast('这条属于 ' + currentDate + '，不能直接记到 ' + targetDate + '；请用“新的一件事”或切回当天'); return; }
       t.entries.push({ id: uid(), text: text, at: at, photos: editor.photos.slice(), supplements: [] });
     } else if (editor.mode === 'addSupplement') {
       var t2 = findThread(day, editor.threadId);
@@ -1775,7 +2064,13 @@
     }
     closeComposer(false);
     saveState();
-    renderMainStream();
+    if (targetDate !== currentDate) {
+      currentDate = targetDate;
+      render();
+      toast('已记到 ' + targetDate);
+    } else {
+      renderMainStream();
+    }
   }
 
   // ---------- checklist markdown ----------
@@ -1858,7 +2153,8 @@
             id: top.id + '/' + li.label,
             label: li.label,
             type: isEarly ? 'early' : 'counter',
-            cutoff: isEarly ? cutoff : undefined
+            cutoff: isEarly ? cutoff : undefined,
+            archived: li.tags.indexOf('归档') >= 0
           });
         } else if (section === 'craft' && top) {
           var leaf = {
@@ -1890,7 +2186,7 @@
       out.push('### ' + g.label);
       (g.children || []).forEach(function (c) {
         if (c.type === 'early') out.push('- ' + c.label + ' [早睡 ' + (c.cutoff || '22:10') + ']');
-        else out.push('- ' + c.label + ' [计数]');
+        else out.push('- ' + c.label + ' [计数]' + (c.archived ? ' [归档]' : ''));
       });
       out.push('');
     });
@@ -2112,6 +2408,7 @@
       version: state.version,
       goal: state.goal,
       season: state.season,
+      stages: state.stages || [],
       days: days,
       checklist: state.checklist,
       checkins: checkins,
@@ -2185,6 +2482,7 @@
       '.checkin{background:#eef4ef;border-radius:10px;padding:8px 11px;font-size:12px;color:#3d5a4f;margin:8px 0}' +
       '.todos{background:#fbfaf7;border:1px solid #eee;border-radius:10px;padding:8px 11px;font-size:12px;margin:8px 0}' +
       '.todo-line{padding:2px 0}.todo-line.done{color:#9a948a;text-decoration:line-through}.ttime{color:#8d877c;font-size:11px}' +
+      '.stage{font-size:11px;color:#3d5a4f;margin:-4px 0 6px}' +
       '.photos img{width:90px;height:90px;object-fit:cover;border-radius:8px;margin:6px 6px 0 0}';
     var out = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -2197,6 +2495,8 @@
       var todoHtml = todoSummaryHTML(date, todos);
       if (!day && !summary && !todoHtml) return;
       out += '<h2>' + escapeHtml(date) + '</h2>';
+      var st = stageForDate(date);
+      if (st) out += '<div class="stage">' + escapeHtml(st.title) + ' · ' + escapeHtml(stageRange(st)) + '</div>';
       if (day) {
         day.threads.forEach(function (t) {
           var c = PALETTE[t.color] || PALETTE[0];
@@ -2508,7 +2808,7 @@
 
   // ---------- dom refs ----------
   var el = {
-    goalSeason: $('goalSeason'), goalText: $('goalText'), seasonRange: $('seasonRange'),
+    goalSeason: $('goalSeason'), goalText: $('goalText'), seasonRange: $('seasonRange'), editGoal: $('editGoal'),
     dayLabel: $('dayLabel'), stream: $('stream'), storageWarn: $('storageWarn'),
     startupLine: $('startupLine'), adjustPlan: $('adjustPlan'),
     checkinCount: $('checkinCount'), checkinBody: $('checkinBody'), checkinToggle: $('checkinToggle'),
@@ -2524,6 +2824,8 @@
     knowledgeSheet: $('knowledgeSheet'), knowledgeTitle: $('knowledgeTitle'), knowledgeName: $('knowledgeName'),
     knowledgePriorityWrap: $('knowledgePriorityWrap'), knowledgePriority: $('knowledgePriority'),
     knowledgeSave: $('knowledgeSave'), knowledgeCancel: $('knowledgeCancel'),
+    counterSheet: $('counterSheet'), counterTitle: $('counterTitle'), counterName: $('counterName'),
+    counterParentLabel: $('counterParentLabel'), counterSave: $('counterSave'), counterCancel: $('counterCancel'),
     earlySheet: $('earlySheet'), earlyCutoff: $('earlyCutoff'), earlySave: $('earlySave'), earlyCancel: $('earlyCancel'),
     todoCard: $('todoCard'), todoSummary: $('todoSummary'), todoPreview: $('todoPreview'), todoOpen: $('todoOpen'),
     todoSheet: $('todoSheet'), todoText: $('todoText'), todoDate: $('todoDate'), todoTime: $('todoTime'),
@@ -2556,6 +2858,7 @@
     });
     $('goalSave').addEventListener('click', saveGoal);
     $('goalCancel').addEventListener('click', closeGoal);
+    $('startStage').addEventListener('click', startNewStage);
     el.eventSave.addEventListener('click', saveEvent);
     el.eventCancel.addEventListener('click', closeEventComposer);
     el.planSave.addEventListener('click', savePlan);
@@ -2564,6 +2867,8 @@
     el.classifyCancel.addEventListener('click', closeClassify);
     el.knowledgeSave.addEventListener('click', saveKnowledge);
     el.knowledgeCancel.addEventListener('click', closeKnowledge);
+    el.counterSave.addEventListener('click', saveCounter);
+    el.counterCancel.addEventListener('click', closeCounterSheet);
     el.earlySave.addEventListener('click', saveEarlyConfig);
     el.earlyCancel.addEventListener('click', closeEarlyConfig);
     el.todoOpen.addEventListener('click', openTodoSheet);
@@ -2596,6 +2901,7 @@
     el.planSheet.addEventListener('click', function (ev) { if (ev.target === el.planSheet) closePlanSheet(); });
     el.classifySheet.addEventListener('click', function (ev) { if (ev.target === el.classifySheet) closeClassify(); });
     el.knowledgeSheet.addEventListener('click', function (ev) { if (ev.target === el.knowledgeSheet) closeKnowledge(); });
+    el.counterSheet.addEventListener('click', function (ev) { if (ev.target === el.counterSheet) closeCounterSheet(); });
     el.earlySheet.addEventListener('click', function (ev) { if (ev.target === el.earlySheet) closeEarlyConfig(); });
     el.todoSheet.addEventListener('click', function (ev) { if (ev.target === el.todoSheet) closeTodoSheet(); });
     el.exportSheet.addEventListener('click', function (ev) { if (ev.target === el.exportSheet) closeExport(); });
